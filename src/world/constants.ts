@@ -41,25 +41,40 @@ export const WORM_TUNING = {
   patrolSpeed: 28,
   patrolOrbitRadius: 215,
   patrolOrbitWobble: 58,
-  approachSpeed: 44,
-  approachSpeedClose: 54,
+  /** Seconds the worm listens to a thumping pump before it commits and comes */
+  lureDelay: 12,
+  listenSpeed: 20,
+  approachSpeed: 36,
+  approachSpeedClose: 46,
   approachCloseRange: 150,
+  /** Footstep noise (0..1) at which the worm hears a player on sand, and below which it loses them */
+  hearNoise: 0.7,
+  loseNoise: 0.35,
+  /** Seconds of quiet before a hunting worm gives up */
+  loseGrace: 1.2,
+  huntSpeed: 34,
+  /** Within this distance a hunting worm commits to the player's current spot and lunges there */
+  huntCommitRange: 45,
+  /** Players this close to an ambush eruption on sand are swallowed */
+  swallowRadius: 13,
   funnelRange: 140,
   breachTriggerRange: 15,
   /** Length of the above-ground breach arc along the path parameter */
   breachArcLength: 190,
-  /** After the slam the worm U-turns underground with this radius and resurfaces stunned */
-  uTurnRadius: 24,
-  stunDuration: 15,
-  stunSpeedStart: 4,
-  stunSpeedEnd: 11,
-  /** How fast a stunned worm turns toward the player (rad/s) */
-  stunTurnRate: 0.32,
+  /** After the slam the worm U-turns underground with this radius... */
+  uTurnRadius: 16,
+  /** ...then runs this far back toward the breach before resurfacing stunned, near the player */
+  resurfaceRun: 45,
+  stunDuration: 18,
+  stunSpeedStart: 5,
+  stunSpeedEnd: 9,
   /** Reach beyond a segment's radius within which the player can hook on */
-  mountReach: 3.5,
+  mountReach: 5,
   /** Reach beyond the head's radius within which the maw throws the player */
-  mawReach: 3.0,
+  mawReach: 1.5,
   diveSpeed: 26,
+  /** Clearance a surfaced worm keeps from outpost rock */
+  outpostClearance: 22,
 } as const
 
 /** Worm riding tuning. */

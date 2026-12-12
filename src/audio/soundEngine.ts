@@ -9,7 +9,7 @@ export interface DesertSoundEngine {
     breachDrama: number,
     isSliding: boolean
   ) => void
-  playFootstep: (intensity: number, isSlide: boolean) => void
+  playFootstep: (intensity: number, isSlide: boolean, isRock?: boolean) => void
   playPumpPlant: () => void
   playPumpThump: (distance: number) => void
   playBreachErupt: (distance: number) => void
@@ -246,18 +246,19 @@ export function createDesertSoundEngine(): DesertSoundEngine {
       }
     },
 
-    playFootstep(intensity, isSlide) {
+    playFootstep(intensity, isSlide, isRock = false) {
       if (!initialized || !ctx || !masterGain || !pinkBuffer || ctx.state !== 'running') return
       const now = ctx.currentTime
       const src = ctx.createBufferSource()
       src.buffer = pinkBuffer
       const filter = ctx.createBiquadFilter()
       filter.type = 'bandpass'
-      filter.frequency.value = isSlide ? 1650 : 950 + Math.random() * 450
-      filter.Q.value = 1.1
+      // Rock: a drier, higher scuff
+      filter.frequency.value = isRock ? 2600 + Math.random() * 600 : isSlide ? 1650 : 950 + Math.random() * 450
+      filter.Q.value = isRock ? 2.2 : 1.1
 
       const g = ctx.createGain()
-      const dur = isSlide ? 0.22 : 0.11
+      const dur = isSlide ? 0.22 : isRock ? 0.06 : 0.11
       const peak = (isSlide ? 0.07 : 0.095) * Math.min(intensity, 1.2)
       g.gain.setValueAtTime(0.001, now)
       g.gain.linearRampToValueAtTime(peak, now + 0.015)
