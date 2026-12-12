@@ -1,23 +1,16 @@
 import * as THREE from 'three'
 import { SUN_DIR, WIND_DIR } from './constants'
-import {
-  type DynamicTerrainState,
-  sampleCrestFactor,
-  sampleDuneHeight,
-} from './duneMath'
-import type { EnvironmentState } from './environmentCycle'
+import { type DynamicTerrainState, sampleCrestFactor, sampleDuneHeight } from './duneMath'
 
 export interface DesertMotionSystem {
   group: THREE.Group
-  setPixelRatio: (pixelRatio: number) => void
   update: (
     cameraPos: THREE.Vector3,
     playerPos: THREE.Vector3,
     time: number,
     dt: number,
     dynamicState: DynamicTerrainState,
-    dustOcclude: number,
-    env: EnvironmentState
+    dustOcclude: number
   ) => void
   dispose: () => void
 }
@@ -50,11 +43,11 @@ export function createDesertMotionSystem(): DesertMotionSystem {
     uTime: { value: 0 },
     uSunDir: { value: SUN_DIR.clone() },
     uDustOcclude: { value: 0 },
-    uSandColor: { value: new THREE.Color('#edd09c') },
-    uHaboobIntensity: { value: 0 },
   }
 
+  // Curved billowing ribbon strip geometry oriented downwind (+X local = downwind)
   const ribbonGeo = new THREE.PlaneGeometry(1, 1, 20, 4)
+  // Shift so x goes from 0 (crest root) to 1 (downwind tail)
   ribbonGeo.translate(0.5, 0, 0)
 
   const ribbonMat = new THREE.ShaderMaterial({
@@ -64,16 +57,16 @@ export function createDesertMotionSystem(): DesertMotionSystem {
     uniforms: ribbonUniforms,
     vertexShader: /* glsl */ `
       uniform float uTime;
-      uniform float uHaboobIntensity;
       varying vec2 vUv;
       varying vec3 vWorldPos;
 
       void main() {
         vUv = uv;
         vec3 pos = position;
-        float t = pos.x;
-        float speed = 3.8 + uHaboobIntensity * 4.5;
-        float wave = sin(t * 5.5 - uTime * speed + pos.y * 4.0) * (0.22 + uHaboobIntensity * 0.16) * t;
+        float t = pos.x; // 0 at crest, 1 at tail
+
+        // Gentle parabolic drape peeling off the crest and billowing in the wind
+        float wave = sin(t * 5.5 - uTime * 3.8 + pos.y * 4.0) * 0.22 * t;
         float lift = sin(t * 3.14159) * 0.14 - t * t * 0.26;
         pos.z += wave;
         pos.y += lift * 0.45;
@@ -87,8 +80,6 @@ export function createDesertMotionSystem(): DesertMotionSystem {
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform float uDustOcclude;
-      uniform vec3 uSandColor;
-      uniform float uHaboobIntensity;
       varying vec2 vUv;
       varying vec3 vWorldPos;
 
@@ -110,23 +101,27 @@ export function createDesertMotionSystem(): DesertMotionSystem {
       }
 
       void main() {
-        vec2 flowUv = vec2(vUv.x * 2.6 - uTime * (1.15 + uHaboobIntensity * 1.3), vUv.y * 3.2);
+        // Streaming wispy sand filaments moving swiftly downwind
+        vec2 flowUv = vec2(vUv.x * 2.6 - uTime * 1.15, vUv.y * 3.2);
         float n1 = noise(flowUv);
         float n2 = noise(flowUv * 2.3 + vec2(-uTime * 0.9, 1.7));
         float wisp = smoothstep(0.28, 0.85, n1 * 0.65 + n2 * 0.35);
 
+        // Soft fade at root, downwind tip, and side edges
         float alongFade = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.35, 1.0, vUv.x));
-        float edgeFade = pow(max(sin(vUv.y * 3.14159), 0.0), 1.4);
+        float edgeFade = sin(vUv.y * 3.14159);
+        edgeFade = pow(max(edgeFade, 0.0), 1.4);
 
         float camDist = length(cameraPosition - vWorldPos);
         float distFade = smoothstep(5.0, 18.0, camDist) * (1.0 - smoothstep(140.0, 260.0, camDist));
 
-        float alpha = wisp * alongFade * edgeFade * distFade * (0.34 + uHaboobIntensity * 0.24);
+        float alpha = wisp * alongFade * edgeFade * distFade * 0.34;
         if (alpha < 0.004) discard;
 
+        // Warm sunlit translucent silica scattering
         vec3 viewDir = normalize(vWorldPos - cameraPosition);
         float forwardScatter = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 3.0);
-        vec3 col = mix(uSandColor * 0.95, uSandColor * 1.25, forwardScatter * 0.65);
+        vec3 col = mix(vec3(0.92, 0.75, 0.50), vec3(1.15, 0.98, 0.72), forwardScatter * 0.65);
         col *= (1.0 - uDustOcclude * 0.3);
 
         gl_FragColor = vec4(col, alpha);
@@ -162,6 +157,7 @@ export function createDesertMotionSystem(): DesertMotionSystem {
     const length = 14 + Math.random() * 22
     const width = 4.5 + Math.random() * 8.5
     mesh.scale.set(length, width, 1)
+    // Tilt slightly down the slip face and align along wind
     mesh.rotation.order = 'YXZ'
     mesh.rotation.y = windYaw + (Math.random() - 0.5) * 0.16
     mesh.rotation.x = Math.PI * 0.42 + (Math.random() - 0.5) * 0.12
@@ -181,14 +177,12 @@ export function createDesertMotionSystem(): DesertMotionSystem {
   }
 
   // ---------------------------------------------------------------------
-  // 2. DRIFTING VALLEY DUST CLOUDS
+  // 2. DRIFTING VALLEY DUST CLOUDS (SOFT VOLUMETRIC HAZE BILLBOARDS)
   // ---------------------------------------------------------------------
   const cloudUniforms = {
     uTime: { value: 0 },
     uSunDir: { value: SUN_DIR.clone() },
     uDustOcclude: { value: 0 },
-    uDustColor: { value: new THREE.Color('#c99459') },
-    uHaboobIntensity: { value: 0 },
   }
   const cloudGeo = new THREE.PlaneGeometry(1, 1)
   const cloudMat = new THREE.ShaderMaterial({
@@ -200,6 +194,7 @@ export function createDesertMotionSystem(): DesertMotionSystem {
       varying vec3 vWorldPos;
       void main() {
         vUv = uv;
+        // Cylindrical billboard facing camera horizontally
         vec3 center = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         vec3 toCam = normalize(vec3(cameraPosition.x - center.x, 0.0, cameraPosition.z - center.z));
         vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
@@ -215,8 +210,6 @@ export function createDesertMotionSystem(): DesertMotionSystem {
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform float uDustOcclude;
-      uniform vec3 uDustColor;
-      uniform float uHaboobIntensity;
       varying vec2 vUv;
       varying vec3 vWorldPos;
 
@@ -248,12 +241,12 @@ export function createDesertMotionSystem(): DesertMotionSystem {
 
         float camDist = length(cameraPosition - vWorldPos);
         float distFade = smoothstep(22.0, 75.0, camDist) * (1.0 - smoothstep(380.0, 620.0, camDist));
-        float alpha = radial * smoothstep(0.22, 0.85, n) * distFade * (0.14 + uDustOcclude * 0.09 + uHaboobIntensity * 0.16);
+        float alpha = radial * smoothstep(0.22, 0.85, n) * distFade * (0.14 + uDustOcclude * 0.09);
         if (alpha < 0.004) discard;
 
         vec3 viewDir = normalize(vWorldPos - cameraPosition);
         float sunBoost = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 3.0);
-        vec3 col = mix(uDustColor, uDustColor * 1.28, sunBoost * 0.6);
+        vec3 col = mix(vec3(0.86, 0.67, 0.44), vec3(1.08, 0.88, 0.62), sunBoost * 0.6);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -278,7 +271,7 @@ export function createDesertMotionSystem(): DesertMotionSystem {
   }
 
   // ---------------------------------------------------------------------
-  // 3. AIRBORNE SUNLIT GRIT & NEAR-LENS DRIFTING DUST MOTES
+  // 3. AIRBORNE SUNLIT GRIT & NEAR-LENS DRIFTING DUST MOTES (GPU WRAPPED)
   // ---------------------------------------------------------------------
   const GRIT_COUNT = 2400
   const gritPositions = new Float32Array(GRIT_COUNT * 3)
@@ -290,9 +283,9 @@ export function createDesertMotionSystem(): DesertMotionSystem {
     gritPositions[i * 3] = Math.random() * BOX_XZ
     gritPositions[i * 3 + 1] = Math.random() * BOX_Y
     gritPositions[i * 3 + 2] = Math.random() * BOX_XZ
-    gritSeeds[i * 3] = Math.random()
-    gritSeeds[i * 3 + 1] = 0.5 + Math.random()
-    gritSeeds[i * 3 + 2] = 0.4 + Math.random() * 1.4
+    gritSeeds[i * 3] = Math.random()          // phase
+    gritSeeds[i * 3 + 1] = 0.5 + Math.random() // speed factor
+    gritSeeds[i * 3 + 2] = 0.4 + Math.random() * 1.4 // size factor
   }
 
   const gritGeo = new THREE.BufferGeometry()
@@ -306,8 +299,6 @@ export function createDesertMotionSystem(): DesertMotionSystem {
     uSunDir: { value: SUN_DIR.clone() },
     uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
     uDustOcclude: { value: 0 },
-    uSandColor: { value: new THREE.Color('#edd09c') },
-    uHaboobIntensity: { value: 0 },
   }
 
   const gritMat = new THREE.ShaderMaterial({
@@ -321,25 +312,25 @@ export function createDesertMotionSystem(): DesertMotionSystem {
       uniform vec3 uCamPos;
       uniform vec2 uWindDir;
       uniform float uPixelRatio;
-      uniform float uHaboobIntensity;
 
       varying float vAlpha;
       varying float vGlint;
 
       void main() {
         vec3 boxSize = vec3(${BOX_XZ.toFixed(1)}, ${BOX_Y.toFixed(1)}, ${BOX_XZ.toFixed(1)});
-        float windSpeed = (12.0 + uHaboobIntensity * 20.0) * aSeed.y;
         vec3 drift = vec3(
-          uWindDir.x * uTime * windSpeed,
+          uWindDir.x * uTime * (12.0 * aSeed.y),
           sin(uTime * 1.3 + aSeed.x * 25.0) * 1.6,
-          uWindDir.y * uTime * windSpeed
+          uWindDir.y * uTime * (12.0 * aSeed.y)
         );
+        // Seamless toroidal wrap around camera position so grit surrounds the player forever
         vec3 rel = mod(position + drift - uCamPos + boxSize * 0.5, boxSize) - boxSize * 0.5;
         vec3 worldPos = uCamPos + rel;
 
         vec4 mvPos = viewMatrix * vec4(worldPos, 1.0);
         float dist = max(-mvPos.z, 0.5);
 
+        // Fade cleanly at box edges and right on the near plane
         float edgeFade = smoothstep(70.0, 42.0, length(rel.xz)) * smoothstep(0.8, 3.2, dist);
         vAlpha = edgeFade * (0.28 + 0.36 * aSeed.x);
         vGlint = pow(0.5 + 0.5 * sin(uTime * 4.5 + aSeed.x * 60.0), 4.0);
@@ -351,8 +342,6 @@ export function createDesertMotionSystem(): DesertMotionSystem {
     `,
     fragmentShader: /* glsl */ `
       uniform float uDustOcclude;
-      uniform vec3 uSandColor;
-      uniform float uHaboobIntensity;
       varying float vAlpha;
       varying float vGlint;
 
@@ -361,9 +350,9 @@ export function createDesertMotionSystem(): DesertMotionSystem {
         float r2 = dot(c, c);
         if (r2 > 0.25) discard;
         float soft = pow(1.0 - r2 * 4.0, 1.8);
-        vec3 col = mix(uSandColor, uSandColor * 1.38, vGlint * 0.55);
+        vec3 col = mix(vec3(0.95, 0.80, 0.58), vec3(1.35, 1.18, 0.86), vGlint * 0.55);
         col *= (1.0 - uDustOcclude * 0.22);
-        gl_FragColor = vec4(col, soft * vAlpha * (1.0 + uDustOcclude * 0.5 + uHaboobIntensity * 0.8));
+        gl_FragColor = vec4(col, soft * vAlpha * (1.0 + uDustOcclude * 0.5));
       }
     `,
   })
@@ -375,29 +364,16 @@ export function createDesertMotionSystem(): DesertMotionSystem {
 
   return {
     group,
-    setPixelRatio(pixelRatio) {
-      gritUniforms.uPixelRatio.value = pixelRatio
-    },
-    update(cameraPos, playerPos, time, dt, dynamicState, dustOcclude, env) {
+    update(cameraPos, playerPos, time, dt, dynamicState, dustOcclude) {
       ribbonUniforms.uTime.value = time
       ribbonUniforms.uDustOcclude.value = dustOcclude
-      ribbonUniforms.uSunDir.value.copy(env.sunDir)
-      ribbonUniforms.uSandColor.value.copy(env.sandCrest)
-      ribbonUniforms.uHaboobIntensity.value = env.haboobIntensity
-
       cloudUniforms.uTime.value = time
       cloudUniforms.uDustOcclude.value = dustOcclude
-      cloudUniforms.uSunDir.value.copy(env.sunDir)
-      cloudUniforms.uDustColor.value.copy(env.dustColor)
-      cloudUniforms.uHaboobIntensity.value = env.haboobIntensity
-
       gritUniforms.uTime.value = time
       gritUniforms.uCamPos.value.copy(cameraPos)
       gritUniforms.uDustOcclude.value = dustOcclude
-      gritUniforms.uSunDir.value.copy(env.sunDir)
-      gritUniforms.uSandColor.value.copy(env.sandCrest)
-      gritUniforms.uHaboobIntensity.value = env.haboobIntensity
 
+      // Keep crest-peeling sand ribbons recycled onto crests surrounding the player
       for (let i = 0; i < ribbons.length; i++) {
         const rb = ribbons[i]
         const dx = rb.x - playerPos.x
@@ -411,19 +387,19 @@ export function createDesertMotionSystem(): DesertMotionSystem {
         rb.mesh.position.set(rb.x, h + 0.35, rb.z)
       }
 
+      // Drift valley dust clouds gently downwind, wrapping around player
       const wrapSpan = 580
       const halfSpan = wrapSpan * 0.5
-      const windSpeedBoost = 1.0 + env.haboobIntensity * 1.9
       for (let i = 0; i < clouds.length; i++) {
         const cl = clouds[i]
-        cl.offsetX += WIND_DIR.x * cl.speed * windSpeedBoost * dt
-        cl.offsetZ += WIND_DIR.y * cl.speed * windSpeedBoost * dt
+        cl.offsetX += WIND_DIR.x * cl.speed * dt
+        cl.offsetZ += WIND_DIR.y * cl.speed * dt
         if (cl.offsetX - playerPos.x > halfSpan) cl.offsetX -= wrapSpan
         if (cl.offsetX - playerPos.x < -halfSpan) cl.offsetX += wrapSpan
         if (cl.offsetZ - playerPos.z > halfSpan) cl.offsetZ -= wrapSpan
         if (cl.offsetZ - playerPos.z < -halfSpan) cl.offsetZ += wrapSpan
 
-        const h = sampleDuneHeight(cl.offsetX, cl.offsetZ, dynamicState)
+        const h = sampleDuneHeight(cl.offsetX, cl.offsetZ)
         cl.mesh.position.set(cl.offsetX, h + cl.baseYOffset, cl.offsetZ)
       }
     },

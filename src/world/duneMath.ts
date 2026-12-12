@@ -33,26 +33,8 @@ export interface FunnelDeform {
 }
 
 export const MAX_WAKE_POINTS = 10
-export const MAX_RIPPLES = 6
+export const MAX_RIPPLES = 4
 export const MAX_CRATERS = 3
-
-/**
- * Computes signed horizontal bearing angle (radians, -PI..+PI) from a viewer looking
- * along camera yaw (forward = (-sin(yaw), -cos(yaw)), right = (cos(yaw), -sin(yaw)))
- * to a world offset (dx, dz).
- * Positive angles are to the viewer's RIGHT; negative angles are to the viewer's LEFT.
- */
-export function computeRelativeBearingRad(
-  dx: number,
-  dz: number,
-  cameraYaw: number
-): number {
-  const sinY = Math.sin(cameraYaw)
-  const cosY = Math.cos(cameraYaw)
-  const forwardDot = -dx * sinY - dz * cosY
-  const rightDot = dx * cosY - dz * sinY
-  return Math.atan2(rightDot, forwardDot)
-}
 
 export interface DynamicTerrainState {
   wakePoints: WakePoint[]

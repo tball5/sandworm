@@ -22,8 +22,7 @@ export interface SandPump {
     time: number,
     dynamicState: DynamicTerrainState,
     particles: SandParticlePool,
-    onThump: (pos: THREE.Vector3, strength: number) => void,
-    nightFactor?: number
+    onThump: (pos: THREE.Vector3, strength: number) => void
   ) => void
   dispose: () => void
 }
@@ -343,7 +342,7 @@ export function createSandPump(): SandPump {
       }
     },
 
-    update(dt, time, dynamicState, particles, onThump, nightFactor = 0) {
+    update(dt, time, dynamicState, particles, onThump) {
       // Always advance active concentric ripples so they finish fading naturally
       for (let i = 0; i < MAX_RIPPLES; i++) {
         const rp = dynamicState.ripples[i]
@@ -404,9 +403,9 @@ export function createSandPump(): SandPump {
         hasStruckThisCycle = true
         recoilOffset = 0.12
 
-        // Spawn concentric seismic ripple across the dunes (slots 0..3 reserved for pump)
+        // Spawn concentric seismic ripple across the dunes
         const rp = dynamicState.ripples[rippleCursor]
-        rippleCursor = (rippleCursor + 1) % 4
+        rippleCursor = (rippleCursor + 1) % MAX_RIPPLES
         rp.x = position.x
         rp.z = position.z
         rp.radius = 1.2
@@ -466,14 +465,12 @@ export function createSandPump(): SandPump {
       pistonGroup.position.y = pistonY
       assembly.position.y = -recoilOffset
 
-      // Beacon pulses brightly on each strike — and pops dramatically against indigo night!
-      const nightPop = 1.0 + nightFactor * 2.4
+      // Beacon pulses brightly on each strike
       const pulse = hasStruckThisCycle
         ? 0.7 + Math.exp(-(phase - 0.8) * 14) * 2.4
         : 0.45 + phase * 0.7
-      beaconMat.emissiveIntensity = pulse * nightPop
-      beaconLight.intensity = pulse * 2.8 * nightPop
-      beaconLight.distance = 14 + nightFactor * 28
+      beaconMat.emissiveIntensity = pulse
+      beaconLight.intensity = pulse * 2.8
 
       // Keep pump seated tightly in the shifting/draining funnel sand
       alignToTerrain(position.x, position.z, dynamicState)
