@@ -201,13 +201,15 @@ export function createSandWorm(): SandWorm {
   })
 
   // -----------------------------------------------------------------
-  // BUILD 46 OVERLAPPING ARMORED RING SEGMENTS
+  // BODY SEGMENTS (INSTANCED)
   // -----------------------------------------------------------------
-  const segments: THREE.Group[] = []
+  // Each segment is an empty Object3D used only as a transform. The armor parts of all
+  // body segments are drawn with five InstancedMeshes (one per geometry/material pair)
+  // instead of ~500 individual meshes. Segment 0 is the head and owns real child meshes.
+  const segments: THREE.Object3D[] = []
   const segmentRadii: number[] = []
 
-  // Shared geometries scaled per segment for crisp performance
-  // Cylinder axis aligned along local Z (+Z is forward toward head)
+  // Shared geometries; cylinder axis aligned along local Z (+Z is forward toward head)
   const mainRingGeo = new THREE.CylinderGeometry(1.06, 0.94, 1.38, 20, 1, false)
   mainRingGeo.rotateX(Math.PI / 2)
 
@@ -219,9 +221,42 @@ export function createSandWorm(): SandWorm {
 
   const ridgePlateGeo = new THREE.BoxGeometry(0.28, 0.24, 1.18)
 
+  interface InstancedPart {
+    mesh: THREE.InstancedMesh
+    segIndex: number[] // which segment each instance belongs to
+    local: THREE.Matrix4[] // instance transform relative to its segment
+  }
+  const partBuilders: { geo: THREE.BufferGeometry; mat: THREE.Material; shadow: boolean; segIndex: number[]; local: THREE.Matrix4[] }[] = []
+  const makePart = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow: boolean) => {
+    const b = { geo, mat, shadow, segIndex: [] as number[], local: [] as THREE.Matrix4[] }
+    partBuilders.push(b)
+    return b
+  }
+  const ringPart = makePart(mainRingGeo, armorMat, true)
+  const flangePart = makePart(flangeGeo, dustyRidgeMat, false)
+  const jointPart = makePart(jointGeo, darkJointMat, false)
+  const scuteArmorPart = makePart(ridgePlateGeo, armorMat, false)
+  const scuteDustyPart = makePart(ridgePlateGeo, dustyRidgeMat, false)
+
+  const _localObj = new THREE.Object3D()
+  const addLocal = (
+    part: (typeof partBuilders)[number],
+    segIdx: number,
+    pos: [number, number, number],
+    rotZ: number,
+    scale: [number, number, number]
+  ) => {
+    _localObj.position.set(pos[0], pos[1], pos[2])
+    _localObj.rotation.set(0, 0, rotZ)
+    _localObj.scale.set(scale[0], scale[1], scale[2])
+    _localObj.updateMatrix()
+    part.segIndex.push(segIdx)
+    part.local.push(_localObj.matrix.clone())
+  }
+
   for (let i = 0; i < SEGMENT_COUNT; i++) {
     const t = i / (SEGMENT_COUNT - 1)
-    // Massive thick head & upper torso, tapering gracefully toward the deep tail
+    // Thick head and upper torso, tapering toward the tail
     let radius = MAX_RADIUS
     if (i === 0) {
       radius = MAX_RADIUS * 1.08
@@ -233,43 +268,62 @@ export function createSandWorm(): SandWorm {
     }
     segmentRadii.push(radius)
 
-    const seg = new THREE.Group()
+    const seg = new THREE.Object3D()
+    seg.matrixAutoUpdate = false
 
     if (i > 0) {
-      // Overlapping heavy armored carapace ring
-      const ring = new THREE.Mesh(mainRingGeo, armorMat)
-      ring.scale.set(radius, radius, SEGMENT_SPACING * 0.85)
-      ring.castShadow = i < 34 // Primary body casts colossal desert shadow!
-      ring.receiveShadow = true
-      seg.add(ring)
+      addLocal(ringPart, i, [0, 0, 0], 0, [radius, radius, SEGMENT_SPACING * 0.85])
+      addLocal(flangePart, i, [0, 0, -SEGMENT_SPACING * 0.25], 0, [radius, radius, SEGMENT_SPACING * 0.42])
+      addLocal(jointPart, i, [0, 0, -SEGMENT_SPACING * 0.52], 0, [radius, radius, SEGMENT_SPACING * 0.45])
 
-      // Raised overlapping dust-caked armor collar flange
-      const flange = new THREE.Mesh(flangeGeo, dustyRidgeMat)
-      flange.position.z = -SEGMENT_SPACING * 0.25
-      flange.scale.set(radius, radius, SEGMENT_SPACING * 0.42)
-      seg.add(flange)
-
-      // Dark articulated inter-segment joint
-      const joint = new THREE.Mesh(jointGeo, darkJointMat)
-      joint.position.z = -SEGMENT_SPACING * 0.52
-      joint.scale.set(radius, radius, SEGMENT_SPACING * 0.45)
-      seg.add(joint)
-
-      // Overlapping dorsal & lateral armor keel scutes on every segment
+      // Dorsal and lateral keel scutes
       const scuteCount = i < 24 ? 8 : 6
-      for (let s = 0; s < scuteCount; s++) {
-        const ang = (s / scuteCount) * Math.PI * 2 + (i % 2) * 0.22
-        const plate = new THREE.Mesh(ridgePlateGeo, s % 2 === 0 ? armorMat : dustyRidgeMat)
+      for (let k = 0; k < scuteCount; k++) {
+        const ang = (k / scuteCount) * Math.PI * 2 + (i % 2) * 0.22
         const rOut = radius * 1.04
-        plate.position.set(Math.cos(ang) * rOut, Math.sin(ang) * rOut, 0)
-        plate.rotation.z = ang - Math.PI / 2
-        plate.scale.set(radius * 0.34, radius * 0.13, SEGMENT_SPACING * 0.88)
-        seg.add(plate)
+        addLocal(
+          k % 2 === 0 ? scuteArmorPart : scuteDustyPart,
+          i,
+          [Math.cos(ang) * rOut, Math.sin(ang) * rOut, 0],
+          ang - Math.PI / 2,
+          [radius * 0.34, radius * 0.13, SEGMENT_SPACING * 0.88]
+        )
       }
     }
 
     group.add(seg)
     segments.push(seg)
+  }
+
+  const instancedParts: InstancedPart[] = partBuilders.map((b) => {
+    const mesh = new THREE.InstancedMesh(b.geo, b.mat, b.local.length)
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    mesh.castShadow = b.shadow
+    mesh.receiveShadow = true
+    // Instances span ~200m and move every frame; the geometry-based bounds would be wrong
+    mesh.frustumCulled = false
+    group.add(mesh)
+    return { mesh, segIndex: b.segIndex, local: b.local }
+  })
+
+  const _instMat = new THREE.Matrix4()
+  const _hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0)
+
+  /** Push every segment's transform/visibility into the instanced body meshes. */
+  const syncBodyInstances = () => {
+    for (let i = 0; i < SEGMENT_COUNT; i++) segments[i].updateMatrix()
+    for (const part of instancedParts) {
+      for (let k = 0; k < part.local.length; k++) {
+        const seg = segments[part.segIndex[k]]
+        if (seg.visible) {
+          _instMat.multiplyMatrices(seg.matrix, part.local[k])
+          part.mesh.setMatrixAt(k, _instMat)
+        } else {
+          part.mesh.setMatrixAt(k, _hiddenMat)
+        }
+      }
+      part.mesh.instanceMatrix.needsUpdate = true
+    }
   }
 
   // -----------------------------------------------------------------
@@ -828,6 +882,7 @@ export function createSandWorm(): SandWorm {
             headWorldPos.copy(_segPos)
           }
         }
+        syncBodyInstances()
 
         // Flare the massive circular maw wide open as the leviathan surges skyward!
         const mawFlare =
@@ -1029,6 +1084,7 @@ export function createSandWorm(): SandWorm {
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose()
       })
+      for (const part of instancedParts) part.mesh.dispose()
       map.dispose()
       bumpMap.dispose()
       roughnessMap.dispose()

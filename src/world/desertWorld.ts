@@ -7,14 +7,18 @@ import { createThirdPersonCamera } from '../player/thirdPersonCamera'
 import { SUN_DIR, WORLD_COLORS } from './constants'
 import { createDesertMotionSystem } from './desertMotion'
 import { createDesertTerrain } from './desertTerrain'
-import { createDynamicTerrainState, sampleDuneHeight } from './duneMath'
+import {
+  computeRelativeBearingRad,
+  createDynamicTerrainState,
+  sampleDuneHeight,
+} from './duneMath'
 import { createSandParticlePool } from './particleSystem'
 import { createSkyAtmosphere } from './skyAtmosphere'
 
 export interface HudSnapshot {
   wormPhase: WormPhase
   wormDistance: number
-  wormBearingDeg: number // relative to camera look direction (-180..180)
+  wormBearingDeg: number // relative to camera look (-180..180, positive = right)
   tremorIntensity: number
   pumpStatus: PumpStatus
   pumpDistance: number
@@ -65,16 +69,17 @@ export function createDesertWorld(
   )
 
   // Blazing desert sun DirectionalLight casting razor-sharp shadows across player, pump & colossal worm!
+  const SHADOW_MAP_SIZE = 2048
+  const SHADOW_SPAN = 135
   const sunLight = new THREE.DirectionalLight('#fff0d2', 3.4)
   sunLight.castShadow = true
-  sunLight.shadow.mapSize.set(2048, 2048)
+  sunLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
   sunLight.shadow.camera.near = 10
   sunLight.shadow.camera.far = 520
-  const shadowSpan = 135
-  sunLight.shadow.camera.left = -shadowSpan
-  sunLight.shadow.camera.right = shadowSpan
-  sunLight.shadow.camera.top = shadowSpan
-  sunLight.shadow.camera.bottom = -shadowSpan
+  sunLight.shadow.camera.left = -SHADOW_SPAN
+  sunLight.shadow.camera.right = SHADOW_SPAN
+  sunLight.shadow.camera.top = SHADOW_SPAN
+  sunLight.shadow.camera.bottom = -SHADOW_SPAN
   sunLight.shadow.bias = -0.0005
   sunLight.shadow.normalBias = 0.08
   scene.add(sunLight)
@@ -129,6 +134,19 @@ export function createDesertWorld(
   let focusWormHeld = false
   let focusWormPulse = 0
   let breachCount = 0
+
+  // Release every held key when focus is lost, otherwise the player keeps walking
+  // after alt-tab because the keyup never arrives.
+  const clearInputs = () => {
+    input.forward = false
+    input.backward = false
+    input.left = false
+    input.right = false
+    input.sprint = false
+    input.jump = false
+    focusWormHeld = false
+    isDragging = false
+  }
 
   const deployOrTogglePump = () => {
     sound.unlock()
@@ -280,12 +298,21 @@ export function createDesertWorld(
     if (e.target === renderer.domElement) e.preventDefault()
   }
 
+  const onBlur = () => clearInputs()
+  const onVisibilityChange = () => {
+    if (document.hidden) clearInputs()
+  }
+
   const onResize = () => {
     const w = container.clientWidth
     const h = Math.max(container.clientHeight, 1)
+    const pixelRatio = Math.min(window.devicePixelRatio, 2)
     camera.aspect = w / h
     camera.updateProjectionMatrix()
+    renderer.setPixelRatio(pixelRatio)
     renderer.setSize(w, h)
+    particles.setPixelRatio(pixelRatio)
+    motion.setPixelRatio(pixelRatio)
   }
 
   window.addEventListener('keydown', onKeyDown)
@@ -297,6 +324,8 @@ export function createDesertWorld(
   window.addEventListener('wheel', onWheel, { passive: true })
   document.addEventListener('pointerlockchange', onPointerLockChange)
   window.addEventListener('contextmenu', onContextMenu)
+  window.addEventListener('blur', onBlur)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('resize', onResize)
 
   // -----------------------------------------------------------------
@@ -308,7 +337,15 @@ export function createDesertWorld(
   let animFrameId = 0
 
   const _sunTargetPos = new THREE.Vector3()
+  const _sunRight = new THREE.Vector3()
+  const _sunUp = new THREE.Vector3()
+  const _worldUp = new THREE.Vector3(0, 1, 0)
   const _focusPoint = new THREE.Vector3()
+
+  // Light-space basis is constant because the sun never moves
+  _sunRight.crossVectors(_worldUp, SUN_DIR).normalize()
+  _sunUp.crossVectors(SUN_DIR, _sunRight).normalize()
+  const SHADOW_TEXEL = (SHADOW_SPAN * 2) / SHADOW_MAP_SIZE
 
   const tick = () => {
     animFrameId = requestAnimationFrame(tick)
@@ -405,8 +442,19 @@ export function createDesertWorld(
       ? THREE.MathUtils.lerp(player.position.z, tele.headPos.z, 0.45)
       : player.position.z
     const focusY = sampleDuneHeight(focusX, focusZ, dynamicState)
+    // Snap the shadow frustum to whole shadow-map texels so shadow edges don't
+    // shimmer as the player walks.
     _sunTargetPos.set(focusX, focusY, focusZ)
+    const projR = Math.round(_sunTargetPos.dot(_sunRight) / SHADOW_TEXEL) * SHADOW_TEXEL
+    const projU = Math.round(_sunTargetPos.dot(_sunUp) / SHADOW_TEXEL) * SHADOW_TEXEL
+    const projD = _sunTargetPos.dot(SUN_DIR)
+    _sunTargetPos
+      .copy(_sunRight)
+      .multiplyScalar(projR)
+      .addScaledVector(_sunUp, projU)
+      .addScaledVector(SUN_DIR, projD)
     sunLight.target.position.copy(_sunTargetPos)
+    sunLight.target.updateMatrixWorld()
     sunLight.position.copy(_sunTargetPos).addScaledVector(SUN_DIR, 220)
     // Dim directional sunlight slightly as breach dust curtains blot out the sky
     sunLight.intensity = 3.4 * (1.0 - tele.dustOcclude * 0.48)
@@ -439,11 +487,11 @@ export function createDesertWorld(
     hudAccum += dt
     if (hudAccum >= 0.065) {
       hudAccum = 0
-      // Compute worm bearing relative to camera forward direction (-sin(yaw), -cos(yaw))
-      const camForwardYaw = Math.atan2(-Math.sin(camController.yaw), -Math.cos(camController.yaw))
-      let relAngle = tele.bearingRad - camForwardYaw
-      while (relAngle > Math.PI) relAngle -= Math.PI * 2
-      while (relAngle < -Math.PI) relAngle += Math.PI * 2
+      const relAngle = computeRelativeBearingRad(
+        tele.headPos.x - player.position.x,
+        tele.headPos.z - player.position.z,
+        camController.yaw
+      )
 
       onHudUpdate({
         wormPhase: tele.phase,
@@ -495,6 +543,8 @@ export function createDesertWorld(
       window.removeEventListener('wheel', onWheel)
       document.removeEventListener('pointerlockchange', onPointerLockChange)
       window.removeEventListener('contextmenu', onContextMenu)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('resize', onResize)
       sky.dispose()
       terrain.dispose()

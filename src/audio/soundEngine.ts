@@ -79,7 +79,15 @@ export function createDesertSoundEngine(): DesertSoundEngine {
     ctx = new AudioCtx()
     masterGain = ctx.createGain()
     masterGain.gain.value = muted ? 0 : 0.82
-    masterGain.connect(ctx.destination)
+    // Breach + slam + rumble stack well past 0 dBFS; a gentle limiter stops clipping
+    const limiter = ctx.createDynamicsCompressor()
+    limiter.threshold.value = -10
+    limiter.knee.value = 8
+    limiter.ratio.value = 6
+    limiter.attack.value = 0.004
+    limiter.release.value = 0.25
+    masterGain.connect(limiter)
+    limiter.connect(ctx.destination)
 
     pinkBuffer = createNoiseBuffer(ctx, 4.0, 'pink')
     brownBuffer = createNoiseBuffer(ctx, 4.0, 'brown')

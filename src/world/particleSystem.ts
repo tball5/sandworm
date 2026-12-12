@@ -30,6 +30,8 @@ export interface SandParticlePool {
   ) => void
   /** Pull nearby active sand grains gently toward a draining funnel */
   applyFunnelPull: (cx: number, cy: number, cz: number, radius: number, strength: number, dt: number) => void
+  /** Keep point sizes correct when the window moves between displays */
+  setPixelRatio: (pixelRatio: number) => void
   update: (dt: number, dustOcclude: number) => void
   dispose: () => void
 }
@@ -51,6 +53,7 @@ export function createSandParticlePool(): SandParticlePool {
   const sLife = new Float32Array(MAX_SAND)
   const sGrav = new Float32Array(MAX_SAND)
   let sCursor = 0
+  let sActive = 0
 
   const sandGeo = new THREE.BufferGeometry()
   const sPosAttr = new THREE.BufferAttribute(sPos, 3)
@@ -122,6 +125,7 @@ export function createSandParticlePool(): SandParticlePool {
   const dLife = new Float32Array(MAX_DUST)
   const dSeed = new Float32Array(MAX_DUST)
   let dCursor = 0
+  let dActive = 0
 
   for (let i = 0; i < MAX_DUST; i++) {
     dSeed[i] = Math.random() * 100
@@ -224,6 +228,7 @@ export function createSandParticlePool(): SandParticlePool {
     emitSand(x, y, z, vx, vy, vz, size, life, gravityScale = 1.0) {
       const i = sCursor
       sCursor = (sCursor + 1) % MAX_SAND
+      if (sLife[i] <= 0) sActive++
       const i3 = i * 3
       sPos[i3] = x
       sPos[i3 + 1] = y
@@ -241,6 +246,7 @@ export function createSandParticlePool(): SandParticlePool {
     emitDust(x, y, z, vx, vy, vz, startSize, growRate, life, opacity = 0.42) {
       const i = dCursor
       dCursor = (dCursor + 1) % MAX_DUST
+      if (dLife[i] <= 0) dActive++
       const i3 = i * 3
       dPos[i3] = x
       dPos[i3 + 1] = y
@@ -257,6 +263,7 @@ export function createSandParticlePool(): SandParticlePool {
     },
 
     applyFunnelPull(cx, cy, cz, radius, strength, dt) {
+      if (sActive === 0) return
       const r2 = radius * radius
       for (let i = 0; i < MAX_SAND; i++) {
         if (sLife[i] <= 0 || sAge[i] >= sLife[i]) continue
@@ -277,20 +284,29 @@ export function createSandParticlePool(): SandParticlePool {
       }
     },
 
+    setPixelRatio(pixelRatio) {
+      sandUniforms.uPixelRatio.value = pixelRatio
+      dustUniforms.uPixelRatio.value = pixelRatio
+    },
+
     update(dt, dustOcclude) {
       sandUniforms.uDustOcclude.value = dustOcclude
       dustUniforms.uDustOcclude.value = dustOcclude
+      // Skip the full-pool walk and GPU re-upload when nothing is alive
+      const sandWasActive = sActive > 0
+      const dustWasActive = dActive > 0
 
       const windX = WIND_DIR.x * 5.5
       const windZ = WIND_DIR.y * 5.5
 
-      for (let i = 0; i < MAX_SAND; i++) {
+      for (let i = 0; sandWasActive && i < MAX_SAND; i++) {
         const life = sLife[i]
         if (life <= 0) continue
         const age = sAge[i] + dt
         if (age >= life) {
           sLife[i] = 0
           sAlpha[i] = 0
+          sActive--
           continue
         }
         sAge[i] = age
@@ -307,13 +323,14 @@ export function createSandParticlePool(): SandParticlePool {
         sAlpha[i] = (t < 0.12 ? t / 0.12 : 1.0 - Math.pow((t - 0.12) / 0.88, 1.4)) * 0.82
       }
 
-      for (let i = 0; i < MAX_DUST; i++) {
+      for (let i = 0; dustWasActive && i < MAX_DUST; i++) {
         const life = dLife[i]
         if (life <= 0) continue
         const age = dAge[i] + dt
         if (age >= life) {
           dLife[i] = 0
           dAlpha[i] = 0
+          dActive--
           continue
         }
         dAge[i] = age
@@ -334,13 +351,16 @@ export function createSandParticlePool(): SandParticlePool {
         dAlpha[i] = fadeIn * fadeOut * dMaxOp[i]
       }
 
-      sPosAttr.needsUpdate = true
-      sSizeAttr.needsUpdate = true
-      sAlphaAttr.needsUpdate = true
-
-      dPosAttr.needsUpdate = true
-      dSizeAttr.needsUpdate = true
-      dAlphaAttr.needsUpdate = true
+      if (sandWasActive) {
+        sPosAttr.needsUpdate = true
+        sSizeAttr.needsUpdate = true
+        sAlphaAttr.needsUpdate = true
+      }
+      if (dustWasActive) {
+        dPosAttr.needsUpdate = true
+        dSizeAttr.needsUpdate = true
+        dAlphaAttr.needsUpdate = true
+      }
     },
 
     dispose() {

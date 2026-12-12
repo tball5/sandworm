@@ -12,6 +12,7 @@ export interface DesertMotionSystem {
     dynamicState: DynamicTerrainState,
     dustOcclude: number
   ) => void
+  setPixelRatio: (pixelRatio: number) => void
   dispose: () => void
 }
 
@@ -403,6 +404,10 @@ export function createDesertMotionSystem(): DesertMotionSystem {
         cl.mesh.position.set(cl.offsetX, h + cl.baseYOffset, cl.offsetZ)
       }
     },
+    setPixelRatio(pixelRatio) {
+      gritUniforms.uPixelRatio.value = pixelRatio
+    },
+
     dispose() {
       ribbonGeo.dispose()
       ribbonMat.dispose()

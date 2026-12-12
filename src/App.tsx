@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type TouchEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Hud } from './components/Hud'
 import type { PlayerInput } from './player/character'
 import {
@@ -26,7 +26,7 @@ export function App() {
   const [started, setStarted] = useState(false)
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD)
   const [webglError, setWebglError] = useState<string | null>(null)
-  const touchStartRef = useRef<{ id: number; x: number; y: number } | null>(null)
+  const lookTouchRef = useRef<{ id: number; x: number; y: number } | null>(null)
 
   useEffect(() => {
     const el = mountRef.current
@@ -69,6 +69,17 @@ export function App() {
     worldRef.current?.focusWormNow()
   }, [])
 
+  const endLookTouch = useCallback((e: TouchEvent) => {
+    const look = lookTouchRef.current
+    if (!look) return
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === look.id) {
+        lookTouchRef.current = null
+        return
+      }
+    }
+  }, [])
+
   const handleVirtualInput = useCallback((partial: Partial<PlayerInput>) => {
     worldRef.current?.setVirtualInput(partial)
   }, [])
@@ -78,30 +89,34 @@ export function App() {
       {/* 3D WebGL Viewport */}
       <div
         ref={mountRef}
-        className="h-full w-full cursor-grab active:cursor-grabbing"
+        className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
         onTouchStart={(e) => {
-          if (!started) return
-          const t = e.changedTouches[0]
-          if (t) {
-            touchStartRef.current = { id: t.identifier, x: t.clientX, y: t.clientY }
-          }
-        }}
-        onTouchMove={(e) => {
-          if (!started || !touchStartRef.current) return
+          // Track one look-finger by identifier so a second finger on the D-pad
+          // doesn't hijack or reset the camera drag.
+          if (!started || lookTouchRef.current) return
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i]
-            if (t.identifier === touchStartRef.current.id) {
-              const dx = t.clientX - touchStartRef.current.x
-              const dy = t.clientY - touchStartRef.current.y
-              touchStartRef.current.x = t.clientX
-              touchStartRef.current.y = t.clientY
-              worldRef.current?.addTouchLook(dx * 1.4, dy * 1.4)
+            if (t.target === mountRef.current || t.target === mountRef.current?.firstChild) {
+              lookTouchRef.current = { id: t.identifier, x: t.clientX, y: t.clientY }
+              break
             }
           }
         }}
-        onTouchEnd={() => {
-          touchStartRef.current = null
+        onTouchMove={(e) => {
+          const look = lookTouchRef.current
+          if (!started || !look) return
+          for (let i = 0; i < e.changedTouches.length; i++) {
+            const t = e.changedTouches[i]
+            if (t.identifier === look.id) {
+              worldRef.current?.addTouchLook((t.clientX - look.x) * 1.4, (t.clientY - look.y) * 1.4)
+              look.x = t.clientX
+              look.y = t.clientY
+              break
+            }
+          }
         }}
+        onTouchEnd={endLookTouch}
+        onTouchCancel={endLookTouch}
       />
 
       {webglError ? (

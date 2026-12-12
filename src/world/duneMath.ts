@@ -36,6 +36,19 @@ export const MAX_WAKE_POINTS = 10
 export const MAX_RIPPLES = 4
 export const MAX_CRATERS = 3
 
+/**
+ * Signed horizontal bearing (radians, -PI..PI) from a viewer looking along camera yaw
+ * to a world offset (dx, dz). Camera forward is (-sin(yaw), -cos(yaw)) and right is
+ * (cos(yaw), -sin(yaw)), so positive angles are to the viewer's RIGHT.
+ */
+export function computeRelativeBearingRad(dx: number, dz: number, cameraYaw: number): number {
+  const sinY = Math.sin(cameraYaw)
+  const cosY = Math.cos(cameraYaw)
+  const forwardDot = -dx * sinY - dz * cosY
+  const rightDot = dx * cosY - dz * sinY
+  return Math.atan2(rightDot, forwardDot)
+}
+
 export interface DynamicTerrainState {
   wakePoints: WakePoint[]
   ripples: PumpRipple[]
