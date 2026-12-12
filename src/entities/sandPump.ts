@@ -317,7 +317,7 @@ export function createSandPump(): SandPump {
     deployAt(x, z, dynamicState) {
       status = 'active'
       activeTime = 0
-      cycleTimer = 0.85 // First heavy strike lands quickly (~0.4s after planting!)
+      cycleTimer = 0.85 // First heavy strike lands quickly (~0.4s after planting)
       hasStruckThisCycle = false
       buryProgress = 0
       recoilOffset = 0
@@ -370,7 +370,7 @@ export function createSandPump(): SandPump {
         return
       }
 
-      // Active mechanical thumping!
+      // Active thumping cycle
       assembly.rotation.z *= Math.exp(-6 * dt)
       activeTime += dt
       cycleTimer += dt
@@ -383,7 +383,7 @@ export function createSandPump(): SandPump {
       const phase = cycleTimer / CYCLE_DURATION
       // 0.00 -> 0.58: heavy hydraulic lift
       // 0.58 -> 0.72: brief pressurized hold at top
-      // 0.72 -> 0.80: violent downward slam!
+      // 0.72 -> 0.80: downward slam
       // 0.80 -> 1.00: grounded dwell + vibration recoil
       let pistonY = 0
       if (phase < 0.58) {
@@ -398,7 +398,7 @@ export function createSandPump(): SandPump {
         pistonY = 0
       }
 
-      // Trigger strike impact right as hammer slams home!
+      // Trigger strike impact as the hammer lands
       if (phase >= 0.795 && !hasStruckThisCycle) {
         hasStruckThisCycle = true
         recoilOffset = 0.12

@@ -23,7 +23,7 @@ const GRID_SEGMENTS = 236
 
 export function createDesertTerrain(): DesertTerrain {
   // Normalized [-1, 1] x [-1, 1] plane stretched non-linearly in the vertex shader
-  // so vertices are ~1.2m apart near the player/pump and stretch seamlessly to 1550m!
+  // so vertices are ~1.2m apart near the player/pump and stretch to 1550m.
   const geometry = new THREE.PlaneGeometry(2, 2, GRID_SEGMENTS, GRID_SEGMENTS)
   geometry.rotateX(-Math.PI / 2)
 
@@ -254,7 +254,7 @@ export function createDesertTerrain(): DesertTerrain {
       }
 
       // Ray-marched analytical self-shadowing across the dune heightfield so
-      // even dunes 900m away cast deep, razor-sharp shadows down their slip faces!
+      // even dunes 900m away cast deep, sharp shadows down their slip faces.
       float duneSelfShadow(vec3 worldPos, vec3 sunDir, float camDist) {
         // Reduce steps far away for crisp performance
         float shadow = 1.0;
@@ -316,7 +316,7 @@ export function createDesertTerrain(): DesertTerrain {
         // Micro secondary ripples
         float microRipple = sin(wU * 9.5 + rippleWarp * 1.8) * 0.28;
 
-        // Steep slip faces have smooth downward-sliding sand streaks instead of wind ripples!
+        // Steep slip faces have smooth downward-sliding sand streaks instead of wind ripples.
         float slipFlow = valueNoise(vec2(wV * 1.4, wU * 0.35 - uTime * 0.85));
         float slipStreaks = (slipFlow - 0.5) * 0.55;
 
@@ -425,7 +425,7 @@ export function createDesertTerrain(): DesertTerrain {
         vec3 halfVec = normalize(sunDir + viewDir);
         float broadSpec = pow(max(dot(detailN, halfVec), 0.0), 18.0) * 0.14 * shadowFactor * sunOcclude;
 
-        // Sparkling quartz micro-grains! Catch harsh sunlight as camera moves
+        // Quartz micro-grains that glint as the camera moves
         float sparkle = 0.0;
         if (camDist < 75.0 && shadowFactor > 0.25) {
           float sparkleFade = (1.0 - smoothstep(14.0, 75.0, camDist)) * smoothstep(0.05, 0.45, NdotL);
