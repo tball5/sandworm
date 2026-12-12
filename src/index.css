@@ -25,3 +25,33 @@ canvas {
 .animate-pulse-slow {
   animation: pulseSlow 2.4s ease-in-out infinite;
 }
+
+/* Compact desert-gold inline volume slider */
+.desert-volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(245, 216, 168, 0.25);
+  outline: none;
+}
+
+.desert-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #f3c682;
+  border: 1px solid rgba(24, 16, 10, 0.65);
+  cursor: pointer;
+}
+
+.desert-volume-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #f3c682;
+  border: 1px solid rgba(24, 16, 10, 0.65);
+  cursor: pointer;
+}
