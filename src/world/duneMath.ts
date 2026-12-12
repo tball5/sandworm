@@ -36,6 +36,13 @@ export const MAX_WAKE_POINTS = 10
 export const MAX_RIPPLES = 4
 export const MAX_CRATERS = 3
 
+/** Wrap an angle into -PI..PI. */
+export function wrapAngle(a: number): number {
+  a = (a + Math.PI) % (Math.PI * 2)
+  if (a < 0) a += Math.PI * 2
+  return a - Math.PI
+}
+
 /**
  * Signed horizontal bearing (radians, -PI..PI) from a viewer looking along camera yaw
  * to a world offset (dx, dz). Camera forward is (-sin(yaw), -cos(yaw)) and right is
@@ -109,7 +116,7 @@ function asymmetricDuneWave(phase: number, crestPos: number): number {
 }
 
 /**
- * Base procedural desert heightfield (must stay 100% identical to GLSL baseDuneHeight!).
+ * Base procedural desert heightfield (must stay identical to GLSL baseDuneHeight).
  */
 export function sampleBaseDuneHeight(x: number, z: number): number {
   // Align primary coordinate along prevailing wind (0.86, 0.51)
@@ -268,7 +275,7 @@ export function sampleDuneNormal(
 
 /**
  * Measures how close a world point is to a sharp wind-carved dune crest (0..1)
- * Used to spawn blowing crest-peeling sand ribbons right along real dune ridges!
+ * Used to spawn blowing crest-peeling sand ribbons along real dune ridges.
  */
 export function sampleCrestFactor(x: number, z: number): number {
   const step = 2.8

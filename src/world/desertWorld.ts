@@ -1,19 +1,30 @@
 import * as THREE from 'three'
 import { createDesertSoundEngine } from '../audio/soundEngine'
 import { createSandPump, type PumpStatus } from '../entities/sandPump'
-import { createSandWorm, type WormPhase } from '../entities/sandWorm'
+import { createSandWorm, type WormMountPose, type WormPhase } from '../entities/sandWorm'
 import { createPlayerCharacter, type PlayerInput } from '../player/character'
 import { createThirdPersonCamera } from '../player/thirdPersonCamera'
-import { SUN_DIR, WORLD_COLORS } from './constants'
+import { RIDE_TUNING, SUN_DIR, WORLD_COLORS } from './constants'
 import { createDesertMotionSystem } from './desertMotion'
 import { createDesertTerrain } from './desertTerrain'
-import {
-  computeRelativeBearingRad,
-  createDynamicTerrainState,
-  sampleDuneHeight,
-} from './duneMath'
+import { computeRelativeBearingRad, createDynamicTerrainState, sampleDuneHeight } from './duneMath'
 import { createSandParticlePool } from './particleSystem'
 import { createSkyAtmosphere } from './skyAtmosphere'
+
+/** What the primary action (E key / action button) does right now. */
+export type PrimaryActionKind =
+  | 'vault' // riding: let go and vault off
+  | 'mount' // beside a stunned worm: hook on
+  | 'retrieve_pump'
+  | 'relocate_pump'
+  | 'plant_pump'
+  | 'locked' // pump is thumping but the worm is above ground
+
+export interface PrimaryAction {
+  kind: PrimaryActionKind
+  label: string
+  key: string
+}
 
 export interface HudSnapshot {
   wormPhase: WormPhase
@@ -21,22 +32,29 @@ export interface HudSnapshot {
   wormBearingDeg: number // relative to camera look (-180..180, positive = right)
   tremorIntensity: number
   pumpStatus: PumpStatus
-  pumpDistance: number
+  action: PrimaryAction
+  stunRemaining: number
+  rideEnergy: number
+  banner: string | null
   isSliding: boolean
   isPointerLocked: boolean
   isMuted: boolean
   breachCount: number
+  rideCount: number
 }
 
 export interface DesertWorldController {
   startExperience: () => void
-  deployOrTogglePump: () => void
+  performPrimaryAction: () => void
   toggleMute: () => void
   focusWormNow: () => void
   setVirtualInput: (partial: Partial<PlayerInput>) => void
   addTouchLook: (dx: number, dy: number) => void
   dispose: () => void
 }
+
+const PUMP_RETRIEVE_RANGE = 6.0
+const PUMP_PLANT_OFFSET = 2.2
 
 export function createDesertWorld(
   container: HTMLElement,
@@ -68,7 +86,6 @@ export function createDesertWorld(
     3600
   )
 
-  // Blazing desert sun DirectionalLight casting razor-sharp shadows across player, pump & colossal worm!
   const SHADOW_MAP_SIZE = 2048
   const SHADOW_SPAN = 135
   const sunLight = new THREE.DirectionalLight('#fff0d2', 3.4)
@@ -85,7 +102,7 @@ export function createDesertWorld(
   scene.add(sunLight)
   scene.add(sunLight.target)
 
-  // Dusty pale-blue sky above, warm golden sand bounce light below
+  // Dusty blue sky above, warm sand bounce below
   const hemiLight = new THREE.HemisphereLight('#8cb6df', '#d9934c', 1.15)
   scene.add(hemiLight)
 
@@ -111,11 +128,10 @@ export function createDesertWorld(
   scene.add(sandPump.group)
   scene.add(sandWorm.group)
 
-  // Place player initially atop a scenic windward dune overlooking the open vista
   player.position.set(0, sampleDuneHeight(0, 0), 0)
 
   // -----------------------------------------------------------------
-  // INPUT HANDLING (KEYBOARD + POINTER LOCK + CLICK-DRAG ORBIT + ZOOM)
+  // GAME STATE
   // -----------------------------------------------------------------
   const input: PlayerInput = {
     forward: false,
@@ -134,6 +150,14 @@ export function createDesertWorld(
   let focusWormHeld = false
   let focusWormPulse = 0
   let breachCount = 0
+  let rideCount = 0
+  let banner: string | null = null
+  let bannerTimer = 0
+
+  const showBanner = (text: string, seconds = 3.5) => {
+    banner = text
+    bannerTimer = seconds
+  }
 
   // Release every held key when focus is lost, otherwise the player keeps walking
   // after alt-tab because the keyup never arrives.
@@ -148,67 +172,123 @@ export function createDesertWorld(
     isDragging = false
   }
 
-  const deployOrTogglePump = () => {
-    sound.unlock()
+  // -----------------------------------------------------------------
+  // PRIMARY ACTION (single source of truth for both the E key and the HUD button)
+  // -----------------------------------------------------------------
+  const resolvePrimaryAction = (): PrimaryAction => {
+    const tele = sandWorm.telemetry
+    if (tele.phase === 'ridden') return { kind: 'vault', label: 'Vault off', key: 'SPACE' }
+    if (tele.canMount) return { kind: 'mount', label: 'Hook on', key: 'E' }
     if (sandPump.status === 'active') {
-      // Allow retrieving only if the worm isn't actively breaching right on top of it
-      const dist = player.position.distanceTo(sandPump.position)
-      if (dist < 6.0 && !sandWorm.telemetry.isAboveGround) {
-        sandPump.retrieve()
-        player.setHolsterPumpVisible(true)
-        sound.playPumpPlant()
-        return
-      }
-      // If far away or player wants to relocate, redeploy right in front of the player!
-      if (!sandWorm.telemetry.isAboveGround) {
-        const plantX = player.position.x + Math.sin(player.facingYaw) * 2.2
-        const plantZ = player.position.z + Math.cos(player.facingYaw) * 2.2
-        sandPump.deployAt(plantX, plantZ, dynamicState)
-        player.setHolsterPumpVisible(false)
-        player.triggerPlantAnimation()
-        sound.playPumpPlant()
-      }
-      return
+      if (tele.isAboveGround) return { kind: 'locked', label: 'Pump thumping', key: '' }
+      const dist = Math.round(player.position.distanceTo(sandPump.position))
+      return dist < PUMP_RETRIEVE_RANGE
+        ? { kind: 'retrieve_pump', label: `Retrieve pump (${dist}m)`, key: 'E' }
+        : { kind: 'relocate_pump', label: `Move pump here (${dist}m)`, key: 'E' }
     }
+    if (sandPump.status === 'buried') return { kind: 'plant_pump', label: 'Pump buried · Plant new', key: 'E' }
+    return { kind: 'plant_pump', label: 'Plant sand pump', key: 'E' }
+  }
 
-    // Deploy new sand pump directly in front of explorer (even after previous pump was buried!)
-    const plantX = player.position.x + Math.sin(player.facingYaw) * 2.2
-    const plantZ = player.position.z + Math.cos(player.facingYaw) * 2.2
-    sandPump.deployAt(plantX, plantZ, dynamicState)
+  const plantPumpInFront = () => {
+    sandPump.deployAt(
+      player.position.x + Math.sin(player.facingYaw) * PUMP_PLANT_OFFSET,
+      player.position.z + Math.cos(player.facingYaw) * PUMP_PLANT_OFFSET,
+      dynamicState
+    )
     player.setHolsterPumpVisible(false)
     player.triggerPlantAnimation()
     sound.playPumpPlant()
   }
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (!experienceStarted) return
-    switch (e.code) {
+  const launchFromWorm = (forwardScale: number, sideways: number) => {
+    const pose = _mountPose
+    sandWorm.getMountPose(pose)
+    sandWorm.dismount()
+    // The player keeps the worm's velocity next frame; add a vault on top of it
+    player.applyImpulse(
+      pose.forward.x * RIDE_TUNING.vaultForward * forwardScale - pose.forward.z * sideways,
+      RIDE_TUNING.vaultUp,
+      pose.forward.z * RIDE_TUNING.vaultForward * forwardScale + pose.forward.x * sideways
+    )
+    sound.playVault()
+  }
+
+  const performPrimaryAction = () => {
+    sound.unlock()
+    const action = resolvePrimaryAction()
+    switch (action.kind) {
+      case 'vault':
+        launchFromWorm(1, 0)
+        camController.addTrauma(0.3)
+        showBanner('Vaulted off', 2.2)
+        break
+      case 'mount':
+        if (sandWorm.mount()) {
+          rideCount++
+          camController.addTrauma(0.5)
+          sound.playHookLatch()
+          showBanner('Hooked on — steer A / D · spur W · rein S', 4.5)
+        }
+        break
+      case 'retrieve_pump':
+        sandPump.retrieve()
+        player.setHolsterPumpVisible(true)
+        sound.playPumpPlant()
+        break
+      case 'relocate_pump':
+      case 'plant_pump':
+        plantPumpInFront()
+        break
+      case 'locked':
+        break
+    }
+  }
+
+  // -----------------------------------------------------------------
+  // INPUT
+  // -----------------------------------------------------------------
+  const setMoveKey = (code: string, down: boolean): boolean => {
+    switch (code) {
       case 'KeyW':
       case 'ArrowUp':
-        input.forward = true
-        break
+        input.forward = down
+        return true
       case 'KeyS':
       case 'ArrowDown':
-        input.backward = true
-        break
+        input.backward = down
+        return true
       case 'KeyA':
       case 'ArrowLeft':
-        input.left = true
-        break
+        input.left = down
+        return true
       case 'KeyD':
       case 'ArrowRight':
-        input.right = true
-        break
+        input.right = down
+        return true
       case 'ShiftLeft':
       case 'ShiftRight':
-        input.sprint = true
-        break
+        input.sprint = down
+        return true
+    }
+    return false
+  }
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!experienceStarted) return
+    if (setMoveKey(e.code, true)) return
+    switch (e.code) {
       case 'Space':
-        input.jump = true
         e.preventDefault()
+        if (sandWorm.telemetry.phase === 'ridden') {
+          if (!e.repeat) performPrimaryAction()
+        } else {
+          input.jump = true
+        }
         break
       case 'KeyE':
-        if (!e.repeat) deployOrTogglePump()
+        // E never dismounts, so a double-tap while hooking on can't throw you off
+        if (!e.repeat && sandWorm.telemetry.phase !== 'ridden') performPrimaryAction()
         break
       case 'KeyF':
         focusWormHeld = true
@@ -220,34 +300,9 @@ export function createDesertWorld(
   }
 
   const onKeyUp = (e: KeyboardEvent) => {
-    switch (e.code) {
-      case 'KeyW':
-      case 'ArrowUp':
-        input.forward = false
-        break
-      case 'KeyS':
-      case 'ArrowDown':
-        input.backward = false
-        break
-      case 'KeyA':
-      case 'ArrowLeft':
-        input.left = false
-        break
-      case 'KeyD':
-      case 'ArrowRight':
-        input.right = false
-        break
-      case 'ShiftLeft':
-      case 'ShiftRight':
-        input.sprint = false
-        break
-      case 'Space':
-        input.jump = false
-        break
-      case 'KeyF':
-        focusWormHeld = false
-        break
-    }
+    if (setMoveKey(e.code, false)) return
+    if (e.code === 'Space') input.jump = false
+    if (e.code === 'KeyF') focusWormHeld = false
   }
 
   const onMouseDown = (e: MouseEvent) => {
@@ -329,9 +384,10 @@ export function createDesertWorld(
   window.addEventListener('resize', onResize)
 
   // -----------------------------------------------------------------
-  // MAIN 60FPS SIMULATION & RENDER LOOP
+  // SIMULATION & RENDER LOOP
   // -----------------------------------------------------------------
-  const clock = new THREE.Clock()
+  const timer = new THREE.Timer()
+  timer.connect(document)
   let elapsed = 0
   let hudAccum = 0
   let animFrameId = 0
@@ -341,18 +397,79 @@ export function createDesertWorld(
   const _sunUp = new THREE.Vector3()
   const _worldUp = new THREE.Vector3(0, 1, 0)
   const _focusPoint = new THREE.Vector3()
+  const _mountPose: WormMountPose = {
+    position: new THREE.Vector3(),
+    forward: new THREE.Vector3(0, 0, 1),
+    velocity: new THREE.Vector3(),
+  }
 
   // Light-space basis is constant because the sun never moves
   _sunRight.crossVectors(_worldUp, SUN_DIR).normalize()
   _sunUp.crossVectors(SUN_DIR, _sunRight).normalize()
   const SHADOW_TEXEL = (SHADOW_SPAN * 2) / SHADOW_MAP_SIZE
 
-  const tick = () => {
+  const wormCallbacks = {
+    onBreachErupt: (pos: THREE.Vector3) => {
+      breachCount++
+      const dist = player.position.distanceTo(pos)
+      camController.addTrauma(Math.max(0.45, Math.min(1.0, 1.4 / (1.0 + dist * 0.008))))
+      sound.playBreachErupt(dist)
+      // Nudge the camera toward the breach in case the player was looking elsewhere
+      focusWormPulse = 0.85
+    },
+    onBreachSlam: (pos: THREE.Vector3) => {
+      const dist = player.position.distanceTo(pos)
+      camController.addTrauma(Math.max(0.55, Math.min(1.0, 1.6 / (1.0 + dist * 0.007))))
+      sound.playBreachSlam(dist)
+    },
+    onBuryPump: () => {
+      sandPump.bury()
+      player.setHolsterPumpVisible(true)
+    },
+    onStunned: () => {
+      focusWormPulse = 1.2
+      showBanner("It's stunned — climb its flank before it dives", 4.5)
+    },
+    onMawThrow: (dirX: number, dirZ: number) => {
+      player.applyImpulse(dirX * 26, 13, dirZ * 26)
+      camController.addTrauma(1.0)
+      sound.playBreachSlam(10)
+      showBanner('The maw threw you — it dove', 3.5)
+    },
+    onRideExhausted: () => {
+      // The worm is going under with the player on it: thrown clear sideways
+      launchFromWorm(0.4, (Math.random() < 0.5 ? -1 : 1) * 14)
+      camController.addTrauma(0.7)
+      showBanner('Thrown clear as it dove', 3.0)
+    },
+  }
+
+  const tick = (timestamp: number) => {
     animFrameId = requestAnimationFrame(tick)
-    const dt = Math.min(clock.getDelta(), 0.05)
+    timer.update(timestamp)
+    const dt = Math.min(timer.getDelta(), 0.05)
     elapsed += dt
 
-    // 1. Update 3rd-person character grounded dune movement
+    if (bannerTimer > 0) {
+      bannerTimer -= dt
+      if (bannerTimer <= 0) banner = null
+    }
+
+    // 1. Worm first, so a rider is placed on this frame's body without lag
+    sandWorm.update(dt, elapsed, {
+      playerPos: player.position,
+      pumpPos: sandPump.status === 'active' ? sandPump.position : null,
+      steer: (input.right ? 1 : 0) - (input.left ? 1 : 0),
+      throttle: input.forward ? 1 : input.backward ? -1 : 0,
+      dynamicState,
+      particles,
+      callbacks: wormCallbacks,
+    })
+    const tele = sandWorm.telemetry
+    const riding = tele.phase === 'ridden'
+    if (riding) sandWorm.getMountPose(_mountPose)
+
+    // 2. Player
     player.update(
       dt,
       elapsed,
@@ -360,68 +477,29 @@ export function createDesertWorld(
       camController.yaw,
       dynamicState,
       particles,
-      (intensity, isSlide) => sound.playFootstep(intensity, isSlide)
+      (intensity, isSlide) => sound.playFootstep(intensity, isSlide),
+      riding ? _mountPose : null
     )
 
-    // 2. Update mechanical Sand Pump (rhythmic strikes, concentric ripples, dust puffs)
+    // 3. Pump
     sandPump.update(dt, elapsed, dynamicState, particles, (pumpPos, strength) => {
       const dist = player.position.distanceTo(pumpPos)
-      const shakeAmt = Math.max(0.03, Math.min(0.42, (1.0 / (1.0 + dist * 0.032)) * 0.42 * strength))
-      camController.addTrauma(shakeAmt)
+      camController.addTrauma(Math.max(0.03, Math.min(0.42, (1.0 / (1.0 + dist * 0.032)) * 0.42 * strength)))
       sound.playPumpThump(dist)
     })
 
-    // 3. Update Colossal Sand Worm (patrol, approach, draining funnel, breach & slam!)
-    sandWorm.update(
-      dt,
-      elapsed,
-      player.position,
-      sandPump.status === 'active' ? sandPump.position : null,
-      sandPump.status === 'active',
-      dynamicState,
-      particles,
-      {
-        onBreachErupt: (pos) => {
-          breachCount++
-          const dist = player.position.distanceTo(pos)
-          const burst = Math.max(0.45, Math.min(1.0, 1.4 / (1.0 + dist * 0.008)))
-          camController.addTrauma(burst)
-          sound.playBreachErupt(dist)
-          // Subtle auto-nudge toward breach if player was looking elsewhere
-          focusWormPulse = 0.85
-        },
-        onBreachSlam: (pos) => {
-          const dist = player.position.distanceTo(pos)
-          const burst = Math.max(0.55, Math.min(1.0, 1.6 / (1.0 + dist * 0.007)))
-          camController.addTrauma(burst)
-          sound.playBreachSlam(dist)
-        },
-        onBuryPump: () => {
-          sandPump.bury()
-          player.setHolsterPumpVisible(true)
-        },
-      }
-    )
-
-    const tele = sandWorm.telemetry
-
-    // 4. Camera tremor, optional worm focus assist, and smooth 3rd-person orbit
+    // 4. Camera: tremor, worm focus assist, orbit
     camController.setContinuousTremor(tele.tremorIntensity)
-
     if (!experienceStarted) {
-      // Gentle slow cinematic orbit around explorer & sunlit dunes on title screen
+      // Slow cinematic orbit on the title screen
       camController.addLookDelta(dt * 12.0, 0)
-    } else if (focusWormHeld || focusWormPulse > 0) {
+    } else if (!riding && (focusWormHeld || focusWormPulse > 0)) {
       focusWormPulse = Math.max(0, focusWormPulse - dt)
       _focusPoint.copy(tele.headPos)
       if (!tele.isAboveGround) {
         _focusPoint.y = sampleDuneHeight(_focusPoint.x, _focusPoint.z, dynamicState) + 6
       }
-      camController.focusWorldPoint(
-        _focusPoint,
-        focusWormHeld ? 5.2 : 2.1,
-        dt
-      )
+      camController.focusWorldPoint(_focusPoint, focusWormHeld ? 5.2 : 2.1, dt)
     }
 
     camController.update(
@@ -431,20 +509,19 @@ export function createDesertWorld(
       player.position,
       player.speed,
       tele.breachDrama,
-      dynamicState
+      dynamicState,
+      riding ? _mountPose.forward : null
     )
 
-    // 5. Update shadow-casting sun frustum centered near player & worm action
-    const focusX = tele.isAboveGround
+    // 5. Sun shadow frustum follows the action, snapped to whole shadow-map texels
+    // so shadow edges don't shimmer as the player moves.
+    const focusX = tele.isAboveGround && !riding
       ? THREE.MathUtils.lerp(player.position.x, tele.headPos.x, 0.45)
       : player.position.x
-    const focusZ = tele.isAboveGround
+    const focusZ = tele.isAboveGround && !riding
       ? THREE.MathUtils.lerp(player.position.z, tele.headPos.z, 0.45)
       : player.position.z
-    const focusY = sampleDuneHeight(focusX, focusZ, dynamicState)
-    // Snap the shadow frustum to whole shadow-map texels so shadow edges don't
-    // shimmer as the player walks.
-    _sunTargetPos.set(focusX, focusY, focusZ)
+    _sunTargetPos.set(focusX, sampleDuneHeight(focusX, focusZ, dynamicState), focusZ)
     const projR = Math.round(_sunTargetPos.dot(_sunRight) / SHADOW_TEXEL) * SHADOW_TEXEL
     const projU = Math.round(_sunTargetPos.dot(_sunUp) / SHADOW_TEXEL) * SHADOW_TEXEL
     const projD = _sunTargetPos.dot(SUN_DIR)
@@ -456,34 +533,21 @@ export function createDesertWorld(
     sunLight.target.position.copy(_sunTargetPos)
     sunLight.target.updateMatrixWorld()
     sunLight.position.copy(_sunTargetPos).addScaledVector(SUN_DIR, 220)
-    // Dim directional sunlight slightly as breach dust curtains blot out the sky
+    // Breach dust dims the sun
     sunLight.intensity = 3.4 * (1.0 - tele.dustOcclude * 0.48)
 
-    // 6. Update endless desert terrain, procedural sky, continuous wind motion & particles
+    // 6. Terrain, sky, ambient motion, particles
     sky.update(camera.position, elapsed, tele.dustOcclude)
     terrain.update(player.position, elapsed, dynamicState, tele.dustOcclude)
-    motion.update(
-      camera.position,
-      player.position,
-      elapsed,
-      dt,
-      dynamicState,
-      tele.dustOcclude
-    )
+    motion.update(camera.position, player.position, elapsed, dt, dynamicState, tele.dustOcclude)
     particles.update(dt, tele.dustOcclude)
 
-    // 7. Update reactive procedural audio soundscape
-    sound.updateContinuous(
-      elapsed,
-      player.position.y,
-      tele.tremorIntensity,
-      tele.breachDrama,
-      player.isSliding
-    )
+    // 7. Audio
+    sound.updateContinuous(elapsed, player.position.y, tele.tremorIntensity, tele.breachDrama, player.isSliding)
 
     renderer.render(scene, camera)
 
-    // 8. Push throttled HUD snapshot (~15 Hz so React stays zero-overhead)
+    // 8. HUD snapshot (~15 Hz)
     hudAccum += dt
     if (hudAccum >= 0.065) {
       hudAccum = 0
@@ -492,21 +556,21 @@ export function createDesertWorld(
         tele.headPos.z - player.position.z,
         camController.yaw
       )
-
       onHudUpdate({
         wormPhase: tele.phase,
         wormDistance: Math.round(tele.distanceToPlayer),
         wormBearingDeg: Math.round((relAngle * 180) / Math.PI),
         tremorIntensity: tele.tremorIntensity,
         pumpStatus: sandPump.status,
-        pumpDistance:
-          sandPump.status === 'active'
-            ? Math.round(player.position.distanceTo(sandPump.position))
-            : 0,
+        action: resolvePrimaryAction(),
+        stunRemaining: tele.stunRemaining,
+        rideEnergy: tele.rideEnergy,
+        banner,
         isSliding: player.isSliding,
         isPointerLocked,
         isMuted: sound.isMuted(),
         breachCount,
+        rideCount,
       })
     }
   }
@@ -518,7 +582,7 @@ export function createDesertWorld(
       experienceStarted = true
       sound.unlock()
     },
-    deployOrTogglePump,
+    performPrimaryAction,
     toggleMute() {
       sound.unlock()
       sound.setMuted(!sound.isMuted())
@@ -534,6 +598,7 @@ export function createDesertWorld(
     },
     dispose() {
       cancelAnimationFrame(animFrameId)
+      timer.dispose()
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('mousedown', onMouseDown)

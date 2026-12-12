@@ -8,14 +8,26 @@ import {
   Wind,
 } from 'lucide-react'
 import { useState } from 'react'
+import type { WormPhase } from '../entities/sandWorm'
 import type { PlayerInput } from '../player/character'
+import { RIDE_TUNING } from '../world/constants'
 import type { HudSnapshot } from '../world/desertWorld'
+
+const PHASE_LABELS: Record<WormPhase, string> = {
+  patrol: 'Subterranean patrol',
+  approaching: 'Attracted to pump',
+  breaching: 'Leviathan breaching',
+  submerging: 'Submerging',
+  stunned: 'Stunned on the surface',
+  ridden: 'Riding the worm',
+  diving: 'Diving',
+}
 
 interface HudProps {
   started: boolean
   hud: HudSnapshot
   onStart: () => void
-  onDeployPump: () => void
+  onPrimaryAction: () => void
   onToggleMute: () => void
   onFocusWorm: () => void
   onVirtualInput: (partial: Partial<PlayerInput>) => void
@@ -25,24 +37,21 @@ export function Hud({
   started,
   hud,
   onStart,
-  onDeployPump,
+  onPrimaryAction,
   onToggleMute,
   onFocusWorm,
   onVirtualInput,
 }: HudProps) {
   const [showControls, setShowControls] = useState(false)
 
-  const phaseLabel =
-    hud.wormPhase === 'breaching'
-      ? 'LEVIATHAN BREACHING'
-      : hud.wormPhase === 'submerging'
-        ? 'SUBMERGING INTO TRENCH'
-        : hud.wormPhase === 'approaching'
-          ? 'ATTRACTED TO PUMP'
-          : 'SUBTERRANEAN PATROL'
-
+  const phaseLabel = PHASE_LABELS[hud.wormPhase]
   const isAlert =
-    hud.wormPhase === 'approaching' || hud.wormPhase === 'breaching'
+    hud.wormPhase === 'approaching' ||
+    hud.wormPhase === 'breaching' ||
+    hud.wormPhase === 'stunned'
+  const isRiding = hud.wormPhase === 'ridden'
+  const ridePercent = Math.round(hud.rideEnergy * 100)
+  const rideLow = hud.rideEnergy < RIDE_TUNING.warnThreshold
 
   const tremorPercent = Math.min(100, Math.round(hud.tremorIntensity * 100))
 
@@ -66,8 +75,8 @@ export function Hud({
             DUNEFALL
           </h1>
           <p className="mt-4 max-w-md text-sm leading-relaxed tracking-wide text-[#f0dec0]/85 drop-shadow sm:text-base">
-            Roam an endless wind-carved dune sea. Plant the heavy mechanical
-            sand pump to summon the colossal subterranean leviathan from below.
+            Roam an endless wind-carved dune sea. Plant the sand pump to summon
+            the leviathan from below — survive the breach, and it's yours to ride.
           </p>
 
           <button
@@ -98,6 +107,10 @@ export function Hud({
           <span className="opacity-35">•</span>
           <span>
             <strong className="text-[#ffd392]">F</strong> Track Worm
+          </span>
+          <span className="opacity-35">•</span>
+          <span>
+            <strong className="text-[#ffd392]">E</strong> Hook On (stunned worm)
           </span>
         </div>
       </div>
@@ -152,23 +165,41 @@ export function Hud({
             </div>
           </div>
 
-          {/* Seismic Tremor Meter */}
-          <div className="flex items-center gap-2.5">
-            <span className="text-[9px] tracking-[0.2em] text-[#d9bfa0]/70 uppercase">
-              Tremor
-            </span>
-            <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#362518]/80">
-              <div
-                className={`h-full rounded-full transition-all duration-100 ${
-                  tremorPercent > 65
-                    ? 'bg-gradient-to-r from-[#e59245] to-[#ff5e2b]'
-                    : 'bg-gradient-to-r from-[#b58148] to-[#f1bc70]'
-                }`}
-                style={{ width: `${Math.max(4, tremorPercent)}%` }}
-              />
+          {/* Seismic tremor meter, or the worm's stamina while riding */}
+          {isRiding ? (
+            <div className="flex items-center gap-2.5">
+              <span className="text-[9px] tracking-[0.2em] text-[#d9bfa0]/70 uppercase">
+                Stamina
+              </span>
+              <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#362518]/80">
+                <div
+                  className={`h-full rounded-full transition-all duration-100 ${
+                    rideLow
+                      ? 'animate-pulse bg-gradient-to-r from-[#e5452b] to-[#ff7a2b]'
+                      : 'bg-gradient-to-r from-[#b58148] to-[#f1bc70]'
+                  }`}
+                  style={{ width: `${Math.max(2, ridePercent)}%` }}
+                />
+              </div>
             </div>
-            <Eye className="h-3 w-3 text-[#d9bfa0]/50 transition group-hover:text-[#ffd696]" />
-          </div>
+          ) : (
+            <div className="flex items-center gap-2.5">
+              <span className="text-[9px] tracking-[0.2em] text-[#d9bfa0]/70 uppercase">
+                Tremor
+              </span>
+              <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#362518]/80">
+                <div
+                  className={`h-full rounded-full transition-all duration-100 ${
+                    tremorPercent > 65
+                      ? 'bg-gradient-to-r from-[#e59245] to-[#ff5e2b]'
+                      : 'bg-gradient-to-r from-[#b58148] to-[#f1bc70]'
+                  }`}
+                  style={{ width: `${Math.max(4, tremorPercent)}%` }}
+                />
+              </div>
+              <Eye className="h-3 w-3 text-[#d9bfa0]/50 transition group-hover:text-[#ffd696]" />
+            </div>
+          )}
         </button>
 
         {/* Top-Right: Audio & Controls */}
@@ -252,6 +283,18 @@ export function Hud({
               <span className="font-mono text-[#ffe0ad]">E</span>
             </div>
             <div className="flex justify-between">
+              <span className="text-[#d6be9c]/75">Hook onto a stunned worm</span>
+              <span className="font-mono text-[#ffe0ad]">E</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#d6be9c]/75">Steer / spur / rein</span>
+              <span className="font-mono text-[#ffe0ad]">A D / W / S</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#d6be9c]/75">Vault off the worm</span>
+              <span className="font-mono text-[#ffe0ad]">SPACE</span>
+            </div>
+            <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Track Sand Worm</span>
               <span className="font-mono text-[#ffe0ad]">HOLD F</span>
             </div>
@@ -263,14 +306,29 @@ export function Hud({
         </div>
       )}
 
-      {/* CENTER-TOP BREACH BANNER */}
-      {hud.wormPhase === 'breaching' && (
-        <div className="pointer-events-none fixed top-20 left-1/2 -translate-x-1/2">
+      {/* CENTER-TOP: event banner, or breach / stun alerts */}
+      <div className="pointer-events-none fixed top-20 left-1/2 flex -translate-x-1/2 flex-col items-center gap-2">
+        {hud.wormPhase === 'breaching' && (
           <div className="rounded-full border border-[#ff9947]/45 bg-[#291307]/65 px-5 py-1.5 text-[11px] font-semibold tracking-[0.3em] text-[#ffd4a3] uppercase shadow-[0_0_30px_rgba(255,130,45,0.3)] backdrop-blur-md">
             Breach Detected
           </div>
-        </div>
-      )}
+        )}
+        {hud.wormPhase === 'stunned' && (
+          <div className="rounded-full border border-[#ffcf7a]/45 bg-[#291a07]/65 px-5 py-1.5 font-mono text-[11px] font-semibold tracking-[0.24em] text-[#ffe2a8] uppercase shadow-[0_0_30px_rgba(255,190,80,0.25)] backdrop-blur-md">
+            Stunned · dives in {Math.ceil(hud.stunRemaining)}s
+          </div>
+        )}
+        {isRiding && rideLow && (
+          <div className="animate-pulse rounded-full border border-[#ff6a3d]/55 bg-[#2a0f07]/70 px-5 py-1.5 text-[11px] font-semibold tracking-[0.24em] text-[#ffc2a3] uppercase backdrop-blur-md">
+            It's going under — vault [Space]
+          </div>
+        )}
+        {hud.banner && (
+          <div className="max-w-[90vw] rounded-2xl border border-[#f5d8a8]/25 bg-[#18100a]/70 px-5 py-2 text-center text-[12px] tracking-[0.16em] text-[#f7e6c8] uppercase backdrop-blur-md">
+            {hud.banner}
+          </div>
+        )}
+      </div>
 
       {/* BOTTOM BAR: Sand Pump Action + Touch Controls Fallback */}
       <div className="flex items-end justify-between gap-4">
@@ -316,46 +374,34 @@ export function Hud({
           </button>
         </div>
 
-        {/* Bottom-Center: Sand Pump Control Pill */}
+        {/* Bottom-Center: context action (pump, hook on, vault) */}
         <div className="mx-auto flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={onDeployPump}
-            disabled={hud.wormPhase === 'breaching'}
-            className={`pointer-events-auto flex cursor-pointer items-center gap-3 rounded-full border px-6 py-3 text-xs font-medium tracking-[0.2em] uppercase shadow-xl backdrop-blur-md transition duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 ${
-              hud.pumpStatus === 'active'
-                ? 'border-[#ff9d42]/55 bg-[#291709]/72 text-[#ffe0b5] hover:border-[#ffb86b]'
-                : 'border-[#f5d8a8]/30 bg-[#18100a]/65 text-[#f7e7cc] hover:border-[#f5c782]/65 hover:bg-[#23160c]/75'
+            onClick={onPrimaryAction}
+            disabled={hud.action.kind === 'locked'}
+            className={`pointer-events-auto flex cursor-pointer items-center gap-3 rounded-full border px-6 py-3 text-xs font-medium tracking-[0.2em] uppercase shadow-xl backdrop-blur-md transition duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60 ${
+              hud.action.kind === 'mount' || hud.action.kind === 'vault'
+                ? 'animate-pulse border-[#ffd27a]/70 bg-[#3a2309]/80 text-[#fff0cf]'
+                : hud.pumpStatus === 'active'
+                  ? 'border-[#ff9d42]/55 bg-[#291709]/72 text-[#ffe0b5] hover:border-[#ffb86b]'
+                  : 'border-[#f5d8a8]/30 bg-[#18100a]/65 text-[#f7e7cc] hover:border-[#f5c782]/65 hover:bg-[#23160c]/75'
             }`}
           >
             <Radio
               className={`h-4 w-4 ${
-                hud.pumpStatus === 'active'
-                  ? 'animate-pulse text-[#ff9d3b]'
-                  : 'text-[#e5b36d]'
+                hud.pumpStatus === 'active' ? 'animate-pulse text-[#ff9d3b]' : 'text-[#e5b36d]'
               }`}
             />
-            {hud.pumpStatus === 'active' ? (
-              <span>
-                Pump Thumping ({hud.pumpDistance}m) ·{' '}
-                <strong className="text-[#ffbd6e]">
-                  {hud.pumpDistance < 6 ? 'Retrieve' : 'Relocate'} [E]
-                </strong>
-              </span>
-            ) : hud.pumpStatus === 'buried' ? (
-              <span>
-                Pump Buried · <strong className="text-[#ffd392]">Plant New [E]</strong>
-              </span>
-            ) : (
-              <span>
-                Plant Sand Pump <strong className="ml-1 text-[#ffd392]">[E]</strong>
-              </span>
-            )}
+            <span>
+              {hud.action.label}
+              {hud.action.key && <strong className="ml-2 text-[#ffd392]">[{hud.action.key}]</strong>}
+            </span>
           </button>
 
           {hud.pumpStatus === 'active' && hud.wormPhase === 'approaching' && (
             <div className="text-[11px] tracking-[0.18em] text-[#ffcf94]/90 uppercase drop-shadow">
-              Stand back to witness the breach — hold F to track
+              Stand back and watch where it lands — hold F to track
             </div>
           )}
         </div>

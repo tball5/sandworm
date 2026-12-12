@@ -17,7 +17,9 @@ export interface ThirdPersonCameraController {
     playerPos: THREE.Vector3,
     playerSpeed: number,
     breachDrama: number,
-    dynamicState: DynamicTerrainState
+    dynamicState: DynamicTerrainState,
+    /** Worm heading while riding; the camera pulls back and swings in behind it */
+    rideForward: THREE.Vector3 | null
   ) => void
 }
 
@@ -36,6 +38,7 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
 
   let trauma = 0
   let continuousTremor = 0
+  let rideBlend = 0 // 0 on foot .. 1 riding
 
   return {
     get yaw() {
@@ -89,13 +92,25 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
       pitch += (desiredPitch - pitch) * k
     },
 
-    update(dt, time, camera, playerPos, playerSpeed, breachDrama, dynamicState) {
+    update(dt, time, camera, playerPos, playerSpeed, breachDrama, dynamicState, rideForward) {
       const clampedDt = Math.min(dt, 0.05)
+
+      // Riding: ease in behind the worm so steering stays readable. Mouse look still
+      // works but drifts back over a second or so.
+      rideBlend += ((rideForward ? 1 : 0) - rideBlend) * (1.0 - Math.exp(-2.5 * clampedDt))
+      if (rideForward) {
+        const behindYaw = Math.atan2(-rideForward.x, -rideForward.z)
+        let dYaw = behindYaw - yaw
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2
+        yaw += dYaw * (1.0 - Math.exp(-1.8 * clampedDt))
+        pitch += (0.3 - pitch) * (1.0 - Math.exp(-1.2 * clampedDt))
+      }
 
       // Smoothly track character with a subtle cinematic over-the-shoulder vertical lift
       targetPivot.set(
         playerPos.x,
-        playerPos.y + 1.85 + breachDrama * 0.55,
+        playerPos.y + 1.85 + breachDrama * 0.55 + rideBlend * 2.5,
         playerPos.z
       )
       if (!initialized) {
@@ -109,7 +124,8 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
       const dynamicDist =
         targetDistance +
         Math.min(playerSpeed * 0.14, 2.2) +
-        breachDrama * 4.5
+        breachDrama * 4.5 +
+        rideBlend * 9.0
       currentDistance +=
         (dynamicDist - currentDistance) * (1.0 - Math.exp(-5.0 * clampedDt))
 

@@ -1,48 +1,88 @@
 import * as THREE from 'three'
+import { RIDE_TUNING, WORM_TUNING } from '../world/constants'
 import {
   type DynamicTerrainState,
   MAX_CRATERS,
   MAX_WAKE_POINTS,
   sampleBaseDuneHeight,
   sampleDuneHeight,
+  wrapAngle,
 } from '../world/duneMath'
 import type { SandParticlePool } from '../world/particleSystem'
 
+/**
+ * Worm life cycle:
+ *   patrol -> approaching (pump thumping) -> breaching -> submerging (U-turn underground)
+ *   -> stunned (crawling on the surface; the player can hook on) -> ridden -> diving -> patrol
+ * A stunned worm that is not mounted in time, or whose maw catches the player, dives.
+ */
 export type WormPhase =
   | 'patrol'
   | 'approaching'
   | 'breaching'
   | 'submerging'
+  | 'stunned'
+  | 'ridden'
+  | 'diving'
 
 export interface WormTelemetry {
   phase: WormPhase
   headPos: THREE.Vector3
   distanceToPlayer: number
-  distanceToPump: number
-  bearingRad: number // angle from player to worm head
   tremorIntensity: number // 0..1 continuous ground rumble
   breachDrama: number // 0..1 cinematic camera / FOV drama
   dustOcclude: number // 0..1 sun-blotting dust cloud factor
+  /** Any part of the body is above the sand */
   isAboveGround: boolean
+  /** The player is beside a stunned worm's flank and can hook on */
+  canMount: boolean
+  /** Seconds before a stunned worm dives */
+  stunRemaining: number
+  /** 0..1 stamina left while ridden */
+  rideEnergy: number
+}
+
+export interface WormMountPose {
+  position: THREE.Vector3
+  forward: THREE.Vector3
+  velocity: THREE.Vector3
+}
+
+export interface WormCallbacks {
+  onBreachErupt: (pos: THREE.Vector3) => void
+  onBreachSlam: (pos: THREE.Vector3) => void
+  onBuryPump: () => void
+  /** The worm resurfaced after the slam and can be mounted */
+  onStunned: (pos: THREE.Vector3) => void
+  /** The player walked into a stunned worm's maw; (dirX, dirZ) is the throw direction */
+  onMawThrow: (dirX: number, dirZ: number) => void
+  /** Ride stamina ran out; the worm is diving with the player still on it */
+  onRideExhausted: () => void
+}
+
+export interface WormUpdateContext {
+  playerPos: THREE.Vector3
+  /** Position of a thumping pump, or null when none is active */
+  pumpPos: THREE.Vector3 | null
+  /** Ridden only: -1 (left) .. 1 (right) */
+  steer: number
+  /** Ridden only: -1 rein in, 0 cruise, 1 spur */
+  throttle: number
+  dynamicState: DynamicTerrainState
+  particles: SandParticlePool
+  callbacks: WormCallbacks
 }
 
 export interface SandWorm {
   group: THREE.Group
   telemetry: WormTelemetry
-  update: (
-    dt: number,
-    time: number,
-    playerPos: THREE.Vector3,
-    pumpPos: THREE.Vector3 | null,
-    pumpActive: boolean,
-    dynamicState: DynamicTerrainState,
-    particles: SandParticlePool,
-    callbacks: {
-      onBreachErupt: (pos: THREE.Vector3) => void
-      onBreachSlam: (pos: THREE.Vector3) => void
-      onBuryPump: () => void
-    }
-  ) => void
+  update: (dt: number, time: number, ctx: WormUpdateContext) => void
+  /** Hook onto a stunned worm. Returns false if the player is not in reach. */
+  mount: () => boolean
+  /** Let go; the worm dives. */
+  dismount: () => void
+  /** Where the rider sits this frame. */
+  getMountPose: (out: WormMountPose) => void
   dispose: () => void
 }
 
@@ -150,8 +190,12 @@ function createWormArmorTextures(): {
 }
 
 const SEGMENT_COUNT = 46
-const SEGMENT_SPACING = 4.35 // ~200m colossal total length!
-const MAX_RADIUS = 10.6      // ~21m+ diameter leviathan!
+const SEGMENT_SPACING = 4.35 // ~200m total length
+const MAX_RADIUS = 10.6 // ~21m diameter
+/** Segment the rider sits on, and the flank range the player can hook onto */
+const MOUNT_SEGMENT_IDX = 6
+const MOUNT_SEGMENT_MIN = 3
+const MOUNT_SEGMENT_MAX = 20
 
 export function createSandWorm(): SandWorm {
   const group = new THREE.Group()
@@ -395,7 +439,7 @@ export function createSandWorm(): SandWorm {
     jawPetals.push(pivot)
   }
 
-  // THREE CONCENTRIC RINGS OF PALE, JAGGED CRYSTALLINE TEETH!
+  // Three concentric rings of teeth
   const toothGeo = new THREE.ConeGeometry(0.45, 3.8, 5)
   toothGeo.translate(0, 1.9, 0) // Tip points +Y
 
@@ -434,13 +478,15 @@ export function createSandWorm(): SandWorm {
   group.visible = false
 
   // -----------------------------------------------------------------
-  // SUBTERRANEAN PATROL, APPROACH & BREACH CHOREOGRAPHY STATE
+  // STATE
   // -----------------------------------------------------------------
   let phase: WormPhase = 'patrol'
-  // Start patrolling in clear view ahead of the player (~210m away) so you immediately see its rolling wake!
+  // Horizontal head state shared by every phase. Heading is atan2(z, x), so the
+  // direction of travel is (cos h, sin h) in the XZ plane.
+  // Start patrolling ~210m out so the wake is visible straight away.
   const subPos = new THREE.Vector2(135, -185)
   let subHeading = Math.PI * 0.65
-  let subSpeed = 27.0
+  let subSpeed: number = WORM_TUNING.patrolSpeed
   let patrolAngle = 0.4
   let wakeSampleTimer = 0
   let wakeDustAccum = 0
@@ -448,23 +494,33 @@ export function createSandWorm(): SandWorm {
   let breachDustAccum = 0
   let craterCursor = 0
 
-  // Breach arc state
+  // Breach arc
   const breachOrigin = new THREE.Vector3()
   const breachDir = new THREE.Vector2(1, 0)
   let breachBaseY = 0
-  let breachArcDist = 0 // Distance travelled along the 3D breach spline (0 -> ~340m)
+  let breachArcDist = 0 // head position along the breach path parameter
   let breachSlammed = false
   let breachBuriedPump = false
   let breachPeakHeight = 82
   let breachSpan = 96
   let breachSpeed = 48
+  let uTurnSide = 1 // which way the underground U-turn bends (+1 / -1)
+
+  // Surface phases (stunned / ridden / diving)
+  let stunTimer = 0
+  let rideEnergy = 1
+  let smoothSteer = 0
+  let headDepth = 0 // head center relative to the local dune surface
+  let diveSinkSpeed = 0
+  let diveTimer = 0
+  let canMount = false
 
   let dustOcclude = 0
   let breachDrama = 0
 
   const headWorldPos = new THREE.Vector3(subPos.x, sampleBaseDuneHeight(subPos.x, subPos.y) - 8, subPos.y)
 
-  // Wake history buffer (index 0 = active surging bow wave; 1..9 = trailing collapsed trench)
+  // Wake history (index 0 = bow wave at the head; 1..9 = trailing collapsed trench)
   const wakeTrail: { x: number; z: number; age: number }[] = []
   for (let i = 0; i < MAX_WAKE_POINTS; i++) {
     wakeTrail.push({ x: subPos.x - i * 14, z: subPos.y, age: i * 0.5 })
@@ -474,26 +530,27 @@ export function createSandWorm(): SandWorm {
     phase,
     headPos: headWorldPos,
     distanceToPlayer: 220,
-    distanceToPump: 999,
-    bearingRad: 0,
     tremorIntensity: 0,
     breachDrama: 0,
     dustOcclude: 0,
     isAboveGround: false,
+    canMount: false,
+    stunRemaining: 0,
+    rideEnergy: 1,
   }
 
+  const uTurnLength = Math.PI * WORM_TUNING.uTurnRadius
+
   /**
-   * Evaluates a smooth, awe-inspiring 3D breach trajectory parameterized by arc parameter `s` (meters):
-   * - s < 0: deep subterranean approach straight toward breachOrigin
-   * - 0 <= s <= arcLength: explosive eruption at ~68° angle, soaring up to +82m into the sky,
-   *   arching majestically overhead, and slamming back down into the dunes!
-   * - s > arcLength: plunging back deep under the desert floor along breachDir
+   * Breach trajectory, parameterized by `s` (meters along the path):
+   * - s < 0: rising steeply underground toward breachOrigin
+   * - 0..arcLength: eruption, skyward arc and slam back into the dunes
+   * - s > arcLength: a U-turn underground that brings the head back up, facing the
+   *   breach origin, where the worm resurfaces stunned
    */
-  const _evalTmp = new THREE.Vector3()
   const evaluateBreachPath = (s: number, time: number, out: THREE.Vector3): THREE.Vector3 => {
-    const arcLen = 190.0 // Total above-ground curved arc length
+    const arcLen = WORM_TUNING.breachArcLength
     if (s < 0) {
-      // Rising steeply underground into exit point
       const back = -s
       const horiz = -back * 0.42
       const depth = -back * 0.91
@@ -502,12 +559,12 @@ export function createSandWorm(): SandWorm {
         breachBaseY + depth - 4.0,
         breachOrigin.z + breachDir.y * horiz
       )
-    } else if (s <= arcLen) {
-      const u = s / arcLen // 0 = eruption, 0.5 = skyward apex, 1.0 = deafening impact slam!
-      // Parabolic-cubic skyward leviathan arc
+    }
+    if (s <= arcLen) {
+      const u = s / arcLen // 0 = eruption, 0.5 = apex, 1 = slam
       const horiz = u * breachSpan
       const height = Math.sin(u * Math.PI) * breachPeakHeight - 4.5
-      // Subtle organic serpentine undulation perpendicular to breach plane
+      // Serpentine sway perpendicular to the breach plane
       const perpX = -breachDir.y
       const perpZ = breachDir.x
       const sway = Math.sin(u * Math.PI * 2.2 - time * 1.4) * Math.sin(u * Math.PI) * 5.2
@@ -516,24 +573,82 @@ export function createSandWorm(): SandWorm {
         breachBaseY + height,
         breachOrigin.z + breachDir.y * horiz + perpZ * sway
       )
-    } else {
-      // Plunging back down beneath the slam crater & levelling out underground
-      const past = s - arcLen
-      const diveT = Math.min(past / 45.0, 1.0)
-      const horiz = breachSpan + past * (0.45 + 0.55 * diveT)
-      const depth = -4.5 - Math.sin(diveT * Math.PI * 0.5) * 32.0 - Math.max(0, past - 45) * 0.1
-      return out.set(
-        breachOrigin.x + breachDir.x * horiz,
-        breachBaseY + depth,
-        breachOrigin.z + breachDir.y * horiz
-      )
+    }
+    // Underground U-turn starting at the slam point
+    const R = WORM_TUNING.uTurnRadius
+    const past = s - arcLen
+    const theta = Math.min(past, uTurnLength) / R
+    const extra = Math.max(0, past - uTurnLength) // straight on, back toward the origin
+    const along = R * Math.sin(theta) - extra
+    const across = R * (1 - Math.cos(theta))
+    const perpX = -breachDir.y * uTurnSide
+    const perpZ = breachDir.x * uTurnSide
+    const slamX = breachOrigin.x + breachDir.x * breachSpan
+    const slamZ = breachOrigin.z + breachDir.y * breachSpan
+    const depth = -4.5 - Math.sin(Math.min(past / uTurnLength, 1) * Math.PI) * 22
+    return out.set(
+      slamX + breachDir.x * along + perpX * across,
+      breachBaseY + depth,
+      slamZ + breachDir.y * along + perpZ * across
+    )
+  }
+
+  // -----------------------------------------------------------------
+  // SPINE HISTORY (body follows the path the head travelled)
+  // -----------------------------------------------------------------
+  // Ring buffer of points spaced SPINE_STEP apart, newest first, plus the live head
+  // position (spineTip). Used in the surface phases, where the head is steered freely.
+  const SPINE_STEP = 2.0
+  const SPINE_POINTS = 150 // 300m of history, longer than the ~200m body
+  const spine: THREE.Vector3[] = []
+  for (let i = 0; i < SPINE_POINTS; i++) spine.push(new THREE.Vector3())
+  let spineNewest = 0
+  const spineTip = new THREE.Vector3()
+  const _spineDir = new THREE.Vector3()
+
+  const spinePoint = (k: number) => spine[(spineNewest + k) % SPINE_POINTS]
+
+  const advanceSpine = (head: THREE.Vector3) => {
+    spineTip.copy(head)
+    let guard = 0
+    while (spineTip.distanceTo(spinePoint(0)) >= SPINE_STEP && guard++ < 64) {
+      const last = spinePoint(0)
+      _spineDir.subVectors(spineTip, last).normalize()
+      spineNewest = (spineNewest - 1 + SPINE_POINTS) % SPINE_POINTS
+      spine[spineNewest].copy(last).addScaledVector(_spineDir, SPINE_STEP)
     }
   }
 
+  /** Point `d` meters back along the body from the head. */
+  const sampleSpine = (d: number, out: THREE.Vector3) => {
+    const p0 = spinePoint(0)
+    const first = spineTip.distanceTo(p0)
+    if (d <= first) {
+      return out.lerpVectors(spineTip, p0, first > 1e-4 ? d / first : 0)
+    }
+    const rem = (d - first) / SPINE_STEP
+    const k = Math.min(Math.floor(rem), SPINE_POINTS - 2)
+    const f = Math.min(rem - k, 1)
+    return out.lerpVectors(spinePoint(k), spinePoint(k + 1), f)
+  }
+
+  /** Seed the spine from the breach path so the body flows on without a jump. */
+  const seedSpineFromBreach = (time: number) => {
+    evaluateBreachPath(breachArcDist, time, spineTip)
+    spineNewest = 0
+    for (let k = 0; k < SPINE_POINTS; k++) {
+      evaluateBreachPath(breachArcDist - (k + 1) * SPINE_STEP, time, spine[k])
+    }
+  }
+
+  // -----------------------------------------------------------------
+  // HELPERS
+  // -----------------------------------------------------------------
   const _segPos = new THREE.Vector3()
   const _segAhead = new THREE.Vector3()
   const _lookUp = new THREE.Vector3(0, 1, 0)
   const _dummyMat = new THREE.Matrix4()
+  const _slamPos = new THREE.Vector3()
 
   const addCrater = (
     dynamicState: DynamicTerrainState,
@@ -556,514 +671,639 @@ export function createSandWorm(): SandWorm {
     c.depth = depth
   }
 
+  /** Orient a segment so +Z points from `pos` toward `ahead`, hide it if buried. */
+  const placeSegment = (i: number, pos: THREE.Vector3, ahead: THREE.Vector3, roll: number): boolean => {
+    const seg = segments[i]
+    seg.position.copy(pos)
+    _dummyMat.lookAt(ahead, pos, _lookUp)
+    seg.quaternion.setFromRotationMatrix(_dummyMat)
+    seg.rotateZ(roll)
+    const localGround = sampleBaseDuneHeight(pos.x, pos.z)
+    seg.visible = pos.y > localGround - segmentRadii[i] * 1.35
+    return seg.visible
+  }
+
+  const setMawOpen = (flare: number, time: number, jitter = 0.04) => {
+    for (let p = 0; p < jawPetals.length; p++) {
+      jawPetals[p].rotation.y = -flare + Math.sin(time * 5 + p) * jitter
+    }
+    for (let r = 0; r < toothRings.length; r++) {
+      const sc = 1.0 + flare * 0.14
+      toothRings[r].scale.set(sc, sc, 1)
+      toothRings[r].rotation.z = Math.sin(time * 2.2 + r) * 0.05
+    }
+  }
+
+  /**
+   * Record the bow wave / trench trail behind the head and push it into the terrain
+   * shader, with dust plumes and sand spray. `boost` scales the effect.
+   */
+  const updateWake = (dt: number, boost: number, dynamicState: DynamicTerrainState, particles: SandParticlePool) => {
+    wakeSampleTimer += dt
+    if (wakeSampleTimer >= 0.28) {
+      wakeSampleTimer = 0
+      for (let i = MAX_WAKE_POINTS - 1; i > 0; i--) {
+        wakeTrail[i].x = wakeTrail[i - 1].x
+        wakeTrail[i].z = wakeTrail[i - 1].z
+        wakeTrail[i].age = wakeTrail[i - 1].age + 0.28
+      }
+    }
+    wakeTrail[0].x = subPos.x
+    wakeTrail[0].z = subPos.y
+    wakeTrail[0].age = 0
+
+    for (let i = 0; i < MAX_WAKE_POINTS; i++) {
+      const wp = dynamicState.wakePoints[i]
+      wp.x = wakeTrail[i].x
+      wp.z = wakeTrail[i].z
+      if (i === 0) {
+        wp.radius = 23.0 * boost
+        wp.intensity = 10.5 * boost
+      } else if (i === 1) {
+        wp.radius = 20.0 * boost
+        wp.intensity = 5.2 * boost
+      } else {
+        const decay = 1.0 - (i - 1) / MAX_WAKE_POINTS
+        wp.radius = 16.5 + i * 1.1
+        wp.intensity = -5.2 * decay * boost
+      }
+    }
+
+    const surfaceY = sampleBaseDuneHeight(subPos.x, subPos.y)
+    const cosH = Math.cos(subHeading)
+    const sinH = Math.sin(subHeading)
+    wakeDustAccum += dt * 17 * boost
+    while (wakeDustAccum >= 1) {
+      wakeDustAccum -= 1
+      const behind = Math.random() * 34
+      const side = (Math.random() - 0.5) * 24
+      const px = subPos.x - cosH * behind - sinH * side
+      const pz = subPos.y - sinH * behind + cosH * side
+      const py = sampleDuneHeight(px, pz, dynamicState)
+
+      particles.emitDust(
+        px,
+        py + 1.5 + Math.random() * 3,
+        pz,
+        -cosH * 3 + (Math.random() - 0.5) * 4,
+        4.5 + Math.random() * 5.5 * boost,
+        -sinH * 3 + (Math.random() - 0.5) * 4,
+        4.2 + Math.random() * 4.5,
+        4.8,
+        3.2 + Math.random() * 1.8,
+        0.38 * Math.min(boost, 1.25)
+      )
+
+      // Crest sand spray kicked up at the bow wave
+      if (Math.random() < 0.72) {
+        particles.emitSand(
+          subPos.x + (Math.random() - 0.5) * 18,
+          surfaceY + 6.0,
+          subPos.y + (Math.random() - 0.5) * 18,
+          (Math.random() - 0.5) * 12,
+          6.5 + Math.random() * 9.5 * boost,
+          (Math.random() - 0.5) * 12,
+          0.55 + Math.random() * 0.65,
+          1.3 + Math.random() * 0.8
+        )
+      }
+    }
+  }
+
+  const steerToward = (targetX: number, targetZ: number, maxStep: number) => {
+    const desired = Math.atan2(targetZ - subPos.y, targetX - subPos.x)
+    const dh = wrapAngle(desired - subHeading)
+    subHeading += Math.max(-maxStep, Math.min(maxStep, dh))
+  }
+
+  // -----------------------------------------------------------------
+  // PHASE: PATROL & APPROACH (underground)
+  // -----------------------------------------------------------------
+  const startBreach = (pumpPos: THREE.Vector3, ctx: WormUpdateContext) => {
+    const { playerPos, dynamicState, particles, callbacks } = ctx
+    phase = 'breaching'
+    breachOrigin.set(pumpPos.x, sampleBaseDuneHeight(pumpPos.x, pumpPos.z), pumpPos.z)
+    breachBaseY = breachOrigin.y
+
+    // Continue along the approach heading, veering sideways if the arc would land
+    // right on top of the player so the whole body stays in frame.
+    const appX = Math.cos(subHeading)
+    const appZ = Math.sin(subHeading)
+    const toPlayerX = playerPos.x - pumpPos.x
+    const toPlayerZ = playerPos.z - pumpPos.z
+    const playerDist = Math.hypot(toPlayerX, toPlayerZ)
+    let dirX = appX
+    let dirZ = appZ
+    if (playerDist > 1) {
+      const dot = (appX * toPlayerX + appZ * toPlayerZ) / playerDist
+      if (dot > 0.75 && playerDist < 95) {
+        dirX = (-toPlayerZ / playerDist) * 0.65 + appX * 0.75
+        dirZ = (toPlayerX / playerDist) * 0.65 + appZ * 0.75
+        const norm = Math.hypot(dirX, dirZ)
+        dirX /= norm
+        dirZ /= norm
+      }
+    }
+    breachDir.set(dirX, dirZ)
+    breachPeakHeight = 76 + Math.random() * 14
+    breachSpan = 88 + Math.random() * 14
+
+    // Bend the underground U-turn toward the player's side, so the stunned worm
+    // resurfaces within running distance.
+    const slamX = pumpPos.x + dirX * breachSpan
+    const slamZ = pumpPos.z + dirZ * breachSpan
+    const side = -dirZ * (playerPos.x - slamX) + dirX * (playerPos.z - slamZ)
+    uTurnSide = side >= 0 ? 1 : -1
+
+    breachArcDist = 2.0
+    breachSlammed = false
+    breachBuriedPump = false
+    breachSpeed = 48.0
+    group.visible = true
+
+    // Eruption pit under the pump
+    addCrater(dynamicState, breachOrigin.x, breachOrigin.z, breachDir.x, breachDir.y, 24, 19, 8.5)
+    dustOcclude = Math.max(dustOcclude, 0.78)
+    callbacks.onBreachErupt(breachOrigin)
+
+    for (let k = 0; k < 140; k++) {
+      const ang = Math.random() * Math.PI * 2
+      const rad = 3 + Math.random() * 14
+      const outSpd = 6 + Math.random() * 20
+      particles.emitSand(
+        breachOrigin.x + Math.cos(ang) * rad,
+        breachBaseY + 1 + Math.random() * 6,
+        breachOrigin.z + Math.sin(ang) * rad,
+        Math.cos(ang) * outSpd + breachDir.x * 8,
+        18 + Math.random() * 34,
+        Math.sin(ang) * outSpd + breachDir.y * 8,
+        0.75 + Math.random() * 1.15,
+        2.0 + Math.random() * 1.6,
+        0.95
+      )
+    }
+    for (let k = 0; k < 42; k++) {
+      const ang = Math.random() * Math.PI * 2
+      const rad = Math.random() * 16
+      particles.emitDust(
+        breachOrigin.x + Math.cos(ang) * rad,
+        breachBaseY + 3 + Math.random() * 10,
+        breachOrigin.z + Math.sin(ang) * rad,
+        Math.cos(ang) * (5 + Math.random() * 12),
+        12 + Math.random() * 18,
+        Math.sin(ang) * (5 + Math.random() * 12),
+        7.5 + Math.random() * 7,
+        6.5,
+        4.2 + Math.random() * 2.2,
+        0.56
+      )
+    }
+  }
+
+  const updateUnderground = (dt: number, ctx: WormUpdateContext) => {
+    const { playerPos, pumpPos, dynamicState, particles } = ctx
+    group.visible = false
+    breachDrama += (0 - breachDrama) * (1 - Math.exp(-3.0 * dt))
+    phase = pumpPos ? 'approaching' : 'patrol'
+
+    if (!pumpPos) {
+      // Orbit the player's region so the wake is usually visible somewhere on the horizon
+      patrolAngle += dt * 0.115
+      const orbitRadius =
+        WORM_TUNING.patrolOrbitRadius + Math.sin(patrolAngle * 1.7) * WORM_TUNING.patrolOrbitWobble
+      const targetX = playerPos.x + Math.cos(patrolAngle) * orbitRadius
+      const targetZ = playerPos.z + Math.sin(patrolAngle) * orbitRadius
+      const dh = wrapAngle(Math.atan2(targetZ - subPos.y, targetX - subPos.x) - subHeading)
+      subHeading += dh * Math.min(1, dt * 1.15)
+      subSpeed += (WORM_TUNING.patrolSpeed - subSpeed) * Math.min(1, dt * 1.8)
+      dynamicState.funnel.depth *= Math.exp(-2.2 * dt)
+    } else {
+      // Bank toward the pump and accelerate as it closes in
+      const dx = pumpPos.x - subPos.x
+      const dz = pumpPos.z - subPos.y
+      const distToPump = Math.hypot(dx, dz)
+      const dh = wrapAngle(Math.atan2(dz, dx) - subHeading)
+      const turnRate = distToPump < 120 ? 3.2 : 2.1
+      subHeading += dh * Math.min(1, dt * turnRate)
+
+      const targetSpd =
+        distToPump < WORM_TUNING.approachCloseRange
+          ? WORM_TUNING.approachSpeedClose
+          : WORM_TUNING.approachSpeed
+      subSpeed += (targetSpd - subSpeed) * Math.min(1, dt * 2.5)
+
+      // Draining sand funnel widens around the pump as the worm closes in
+      const funnelFactor = Math.max(0, Math.min(1, 1.0 - (distToPump - 14) / WORM_TUNING.funnelRange))
+      dynamicState.funnel.x = pumpPos.x
+      dynamicState.funnel.z = pumpPos.z
+      dynamicState.funnel.radius = 6.0 + funnelFactor * 28.0
+      dynamicState.funnel.depth = funnelFactor * 7.2
+      dynamicState.funnel.swirlPhase += dt * (1.2 + funnelFactor * 2.8)
+
+      if (funnelFactor > 0.08) {
+        const drainCount = Math.floor(2 + funnelFactor * 8)
+        for (let k = 0; k < drainCount; k++) {
+          const ang = Math.random() * Math.PI * 2
+          const r = dynamicState.funnel.radius * (0.35 + Math.random() * 0.72)
+          const px = pumpPos.x + Math.cos(ang) * r
+          const pz = pumpPos.z + Math.sin(ang) * r
+          const py = sampleDuneHeight(px, pz, dynamicState) + 0.2
+          particles.emitSand(
+            px,
+            py,
+            pz,
+            -Math.cos(ang) * (4 + funnelFactor * 7) - Math.sin(ang) * 2.5,
+            0.8 + Math.random() * 1.4,
+            -Math.sin(ang) * (4 + funnelFactor * 7) + Math.cos(ang) * 2.5,
+            0.24 + Math.random() * 0.22,
+            0.95 + Math.random() * 0.45,
+            0.35
+          )
+        }
+        particles.applyFunnelPull(
+          pumpPos.x,
+          pumpPos.y - dynamicState.funnel.depth,
+          pumpPos.z,
+          dynamicState.funnel.radius * 1.15,
+          18 * funnelFactor,
+          dt
+        )
+      }
+
+      if (distToPump < WORM_TUNING.breachTriggerRange) {
+        startBreach(pumpPos, ctx)
+        return
+      }
+    }
+
+    subPos.x += Math.cos(subHeading) * subSpeed * dt
+    subPos.y += Math.sin(subHeading) * subSpeed * dt
+    headWorldPos.set(subPos.x, sampleBaseDuneHeight(subPos.x, subPos.y) + 4.0, subPos.y)
+    updateWake(dt, phase === 'approaching' ? 1.38 : 1.0, dynamicState, particles)
+  }
+
+  // -----------------------------------------------------------------
+  // PHASE: BREACH, SLAM & UNDERGROUND U-TURN
+  // -----------------------------------------------------------------
+  const enterStunned = (time: number, ctx: WormUpdateContext) => {
+    seedSpineFromBreach(time)
+    phase = 'stunned'
+    subPos.set(spineTip.x, spineTip.z)
+    subHeading = Math.atan2(-breachDir.y, -breachDir.x) // facing back toward the breach
+    subSpeed = WORM_TUNING.stunSpeedStart
+    headDepth = spineTip.y - sampleBaseDuneHeight(spineTip.x, spineTip.z)
+    stunTimer = WORM_TUNING.stunDuration
+    headWorldPos.copy(spineTip)
+    ctx.callbacks.onStunned(headWorldPos)
+  }
+
+  const slam = (ctx: WormUpdateContext) => {
+    const { dynamicState, particles, callbacks } = ctx
+    breachSlammed = true
+    phase = 'submerging'
+    const slamX = breachOrigin.x + breachDir.x * breachSpan
+    const slamZ = breachOrigin.z + breachDir.y * breachSpan
+    const slamY = sampleBaseDuneHeight(slamX, slamZ)
+    _slamPos.set(slamX, slamY, slamZ)
+
+    // Trench connecting the eruption pit and the impact point
+    addCrater(
+      dynamicState,
+      breachOrigin.x + breachDir.x * (breachSpan * 0.58),
+      breachOrigin.z + breachDir.y * (breachSpan * 0.58),
+      breachDir.x,
+      breachDir.y,
+      breachSpan * 0.92,
+      23.0,
+      9.2
+    )
+
+    dustOcclude = 0.92
+    callbacks.onBreachSlam(_slamPos)
+
+    // Radial shockwave of sand and dust
+    for (let k = 0; k < 180; k++) {
+      const ang = (k / 180) * Math.PI * 2 + Math.random() * 0.1
+      const outSpd = 12 + Math.random() * 28
+      particles.emitSand(
+        slamX + Math.cos(ang) * (6 + Math.random() * 10),
+        slamY + 1.5,
+        slamZ + Math.sin(ang) * (6 + Math.random() * 10),
+        Math.cos(ang) * outSpd + breachDir.x * 10,
+        14 + Math.random() * 28,
+        Math.sin(ang) * outSpd + breachDir.y * 10,
+        0.85 + Math.random() * 1.25,
+        2.2 + Math.random() * 1.7,
+        1.0
+      )
+    }
+    for (let k = 0; k < 56; k++) {
+      const ang = (k / 56) * Math.PI * 2 + Math.random() * 0.2
+      const spd = 8 + Math.random() * 18
+      particles.emitDust(
+        slamX + Math.cos(ang) * 10,
+        slamY + 4 + Math.random() * 6,
+        slamZ + Math.sin(ang) * 10,
+        Math.cos(ang) * spd,
+        8 + Math.random() * 16,
+        Math.sin(ang) * spd,
+        9.0 + Math.random() * 8,
+        7.5,
+        5.0 + Math.random() * 2.5,
+        0.58
+      )
+    }
+  }
+
+  const updateBreach = (dt: number, time: number, ctx: WormUpdateContext) => {
+    const { dynamicState, particles, callbacks } = ctx
+    const arcLen = WORM_TUNING.breachArcLength
+    group.visible = true
+
+    // Explosive launch, heavy hang at the apex, accelerating slam
+    const arcProgress = breachArcDist / arcLen
+    const speedCurve = arcProgress < 0.35 ? 56.0 : arcProgress < 0.72 ? 36.0 : 54.0
+    breachSpeed += (speedCurve - breachSpeed) * Math.min(1, dt * 3.5)
+    breachArcDist += breachSpeed * dt
+
+    for (let i = 0; i < MAX_WAKE_POINTS; i++) {
+      dynamicState.wakePoints[i].intensity *= Math.exp(-2.8 * dt)
+    }
+    dynamicState.funnel.depth *= Math.exp(-1.5 * dt)
+
+    if (!breachBuriedPump && breachArcDist > 26) {
+      breachBuriedPump = true
+      callbacks.onBuryPump()
+    }
+
+    let visibleSegments = 0
+    for (let i = 0; i < SEGMENT_COUNT; i++) {
+      const segS = breachArcDist - i * SEGMENT_SPACING
+      evaluateBreachPath(segS, time, _segPos)
+      evaluateBreachPath(segS + 2.5, time, _segAhead)
+      if (placeSegment(i, _segPos, _segAhead, Math.sin(time * 1.4 - i * 0.14) * 0.25)) visibleSegments++
+      if (i === 0) headWorldPos.copy(_segPos)
+    }
+    syncBodyInstances()
+
+    const mawFlare = arcProgress < 1.0 ? Math.sin(arcProgress * Math.PI) * 0.58 + 0.18 : 0.12
+    setMawOpen(mawFlare, time)
+
+    // Sand curtains pouring off the airborne body
+    if (visibleSegments > 0) {
+      breachSandAccum += dt * 185
+      while (breachSandAccum >= 1) {
+        breachSandAccum -= 1
+        const segIdx = Math.floor(Math.random() * Math.min(SEGMENT_COUNT, 34))
+        const seg = segments[segIdx]
+        if (!seg.visible) continue
+        const r = segmentRadii[segIdx]
+        const ang = Math.random() * Math.PI * 2
+        particles.emitSand(
+          seg.position.x + Math.cos(ang) * r * 0.98,
+          seg.position.y + Math.sin(ang) * r * 0.85,
+          seg.position.z + Math.sin(ang) * r * 0.98,
+          Math.cos(ang) * (3 + Math.random() * 6),
+          -3.5 - Math.random() * 8.0,
+          Math.sin(ang) * (3 + Math.random() * 6),
+          0.68 + Math.random() * 0.92,
+          1.85 + Math.random() * 1.35,
+          1.15
+        )
+      }
+
+      breachDustAccum += dt * 26
+      while (breachDustAccum >= 1) {
+        breachDustAccum -= 1
+        if (Math.random() < 0.6) {
+          const seg = segments[Math.floor(Math.random() * 24)]
+          if (seg.visible) {
+            particles.emitDust(
+              seg.position.x + (Math.random() - 0.5) * 14,
+              seg.position.y + (Math.random() - 0.5) * 10,
+              seg.position.z + (Math.random() - 0.5) * 14,
+              (Math.random() - 0.5) * 8,
+              2.5 + Math.random() * 5,
+              (Math.random() - 0.5) * 8,
+              6.5 + Math.random() * 6,
+              5.2,
+              3.8 + Math.random() * 1.6,
+              0.45
+            )
+          }
+        } else {
+          particles.emitDust(
+            breachOrigin.x + (Math.random() - 0.5) * 20,
+            breachBaseY + 3,
+            breachOrigin.z + (Math.random() - 0.5) * 20,
+            (Math.random() - 0.5) * 10,
+            8 + Math.random() * 11,
+            (Math.random() - 0.5) * 10,
+            7.0 + Math.random() * 5,
+            6.2,
+            3.6 + Math.random() * 1.8,
+            0.48
+          )
+        }
+      }
+    }
+
+    if (!breachSlammed && breachArcDist >= arcLen - 2) slam(ctx)
+
+    if (breachArcDist < 220) {
+      dustOcclude = Math.max(dustOcclude, 0.55 * Math.sin(Math.min(breachArcDist / 220, 1) * Math.PI))
+    }
+    const targetDrama = breachArcDist < 235 ? 1.0 : 0.35
+    breachDrama += (targetDrama - breachDrama) * (1 - Math.exp(-3.2 * dt))
+
+    // Head has come back up after the U-turn: the worm is stunned on the surface
+    if (breachArcDist >= arcLen + uTurnLength) enterStunned(time, ctx)
+  }
+
+  // -----------------------------------------------------------------
+  // PHASE: STUNNED / RIDDEN / DIVING (head steered on the surface)
+  // -----------------------------------------------------------------
+  const startDive = () => {
+    phase = 'diving'
+    diveSinkSpeed = 2
+    diveTimer = 0
+    canMount = false
+  }
+
+  const updateSurface = (dt: number, time: number, ctx: WormUpdateContext) => {
+    const { playerPos, dynamicState, particles, callbacks } = ctx
+    group.visible = true
+    dynamicState.funnel.depth *= Math.exp(-1.5 * dt)
+    const headRadius = segmentRadii[0]
+
+    // 1. Steering, speed and depth for this phase
+    let targetDepth = headDepth
+    let bob = 0
+    let roll = 0
+    if (phase === 'stunned') {
+      stunTimer -= dt
+      const recovered = 1 - Math.max(0, stunTimer) / WORM_TUNING.stunDuration
+      subSpeed = THREE.MathUtils.lerp(WORM_TUNING.stunSpeedStart, WORM_TUNING.stunSpeedEnd, recovered)
+      // Dazed, but still drawn toward the footsteps of whoever is nearby
+      steerToward(playerPos.x, playerPos.z, WORM_TUNING.stunTurnRate * dt)
+      targetDepth = -headRadius * 0.5
+      bob = Math.sin(time * 0.9) * 1.4
+      roll = Math.sin(time * 0.7) * 0.18
+      setMawOpen(0.3 + Math.sin(time * 1.3) * 0.15, time, 0.02)
+      breachDrama += (0.35 - breachDrama) * (1 - Math.exp(-2.0 * dt))
+      if (stunTimer <= 0) startDive()
+    } else if (phase === 'ridden') {
+      smoothSteer += (ctx.steer - smoothSteer) * (1 - Math.exp(-5.0 * dt))
+      subHeading += smoothSteer * RIDE_TUNING.turnRate * dt
+      const targetSpeed =
+        ctx.throttle > 0 ? RIDE_TUNING.spurSpeed : ctx.throttle < 0 ? RIDE_TUNING.reinSpeed : RIDE_TUNING.cruiseSpeed
+      subSpeed += (targetSpeed - subSpeed) * (1 - Math.exp(-1.6 * dt))
+      const drain = ctx.throttle > 0 ? RIDE_TUNING.spurDrain : ctx.throttle < 0 ? RIDE_TUNING.reinDrain : 1
+      rideEnergy = Math.max(0, rideEnergy - (drain * dt) / RIDE_TUNING.duration)
+      targetDepth = -headRadius * 0.42
+      bob = Math.sin(time * 2.2) * 0.9
+      roll = smoothSteer * -0.12
+      setMawOpen(0.16, time, 0.03)
+      breachDrama += (0.25 - breachDrama) * (1 - Math.exp(-2.0 * dt))
+      if (rideEnergy <= 0) {
+        startDive()
+        callbacks.onRideExhausted()
+      }
+    }
+    if (phase === 'diving') {
+      diveTimer += dt
+      diveSinkSpeed = Math.min(diveSinkSpeed + 9 * dt, 16)
+      headDepth -= diveSinkSpeed * dt
+      subSpeed += (WORM_TUNING.diveSpeed - subSpeed) * (1 - Math.exp(-1.2 * dt))
+      setMawOpen(0.05, time, 0.02)
+      breachDrama += (0 - breachDrama) * (1 - Math.exp(-2.0 * dt))
+    } else {
+      headDepth += (targetDepth - headDepth) * (1 - Math.exp(-2.0 * dt))
+    }
+
+    // 2. Advance the head and let the body follow its path
+    subPos.x += Math.cos(subHeading) * subSpeed * dt
+    subPos.y += Math.sin(subHeading) * subSpeed * dt
+    const groundY = sampleBaseDuneHeight(subPos.x, subPos.y)
+    headWorldPos.set(subPos.x, groundY + headDepth + bob, subPos.y)
+    advanceSpine(headWorldPos)
+
+    let visibleSegments = 0
+    for (let i = 0; i < SEGMENT_COUNT; i++) {
+      if (i === 0) {
+        _segPos.copy(headWorldPos)
+        _segAhead.set(
+          headWorldPos.x + Math.cos(subHeading) * 2.5,
+          headWorldPos.y,
+          headWorldPos.z + Math.sin(subHeading) * 2.5
+        )
+      } else {
+        sampleSpine(i * SEGMENT_SPACING, _segPos)
+        sampleSpine(i * SEGMENT_SPACING - 2.5, _segAhead)
+      }
+      if (placeSegment(i, _segPos, _segAhead, roll * Math.cos(i * 0.3))) visibleSegments++
+    }
+    syncBodyInstances()
+
+    // 3. Stunned: hook-on reach along the flank, and the maw's danger zone
+    canMount = false
+    if (phase === 'stunned') {
+      for (let i = MOUNT_SEGMENT_MIN; i <= MOUNT_SEGMENT_MAX; i++) {
+        const seg = segments[i]
+        if (!seg.visible) continue
+        const horiz = Math.hypot(playerPos.x - seg.position.x, playerPos.z - seg.position.z)
+        const top = seg.position.y + segmentRadii[i]
+        if (horiz < segmentRadii[i] + WORM_TUNING.mountReach && playerPos.y > top - 9 && playerPos.y < top + 5) {
+          canMount = true
+          break
+        }
+      }
+
+      const fx = Math.cos(subHeading)
+      const fz = Math.sin(subHeading)
+      const dx = playerPos.x - headWorldPos.x
+      const dz = playerPos.z - headWorldPos.z
+      const d = Math.hypot(dx, dz)
+      const inFront = (dx * fx + dz * fz) / Math.max(d, 0.01) > 0.15
+      if (d < headRadius + WORM_TUNING.mawReach && inFront && playerPos.y < headWorldPos.y + headRadius + 2) {
+        callbacks.onMawThrow(fx, fz)
+        startDive()
+      }
+    }
+
+    // 4. Bow wave and wake
+    const wakeBoost = phase === 'ridden' ? 1.0 + (subSpeed / RIDE_TUNING.cruiseSpeed) * 0.4 : 0.8
+    updateWake(dt, wakeBoost, dynamicState, particles)
+
+    // 5. Fully submerged after a dive: back to patrol
+    if (phase === 'diving' && ((headDepth < -45 && visibleSegments === 0) || diveTimer > 20)) {
+      phase = 'patrol'
+      group.visible = false
+      subSpeed = WORM_TUNING.patrolSpeed
+      patrolAngle = Math.atan2(subPos.y - playerPos.z, subPos.x - playerPos.x)
+    }
+  }
+
+  // -----------------------------------------------------------------
+  // PUBLIC API
+  // -----------------------------------------------------------------
   return {
     group,
     telemetry,
 
-    update(dt, time, playerPos, pumpPos, pumpActive, dynamicState, particles, callbacks) {
+    mount() {
+      if (phase !== 'stunned' || !canMount) return false
+      phase = 'ridden'
+      rideEnergy = 1
+      smoothSteer = 0
+      canMount = false
+      return true
+    },
+
+    dismount() {
+      if (phase === 'ridden') startDive()
+    },
+
+    getMountPose(out) {
+      const i = MOUNT_SEGMENT_IDX
+      const p = segments[i].position
+      out.position.set(p.x, p.y + segmentRadii[i] * 1.02, p.z)
+      const a = segments[i - 1].position
+      const b = segments[i + 1].position
+      out.forward.set(a.x - b.x, 0, a.z - b.z)
+      if (out.forward.lengthSq() < 1e-6) out.forward.set(Math.cos(subHeading), 0, Math.sin(subHeading))
+      out.forward.normalize()
+      out.velocity.copy(out.forward).multiplyScalar(subSpeed)
+    },
+
+    update(dt, time, ctx) {
       const clampedDt = Math.min(dt, 0.05)
+      const { playerPos, dynamicState } = ctx
 
-      // Slowly soften old breach trenches as blowing sand refills them over ~80 seconds
+      // Blowing sand slowly refills old breach trenches (~80s)
       for (let i = 0; i < MAX_CRATERS; i++) {
-        if (dynamicState.craters[i].depth > 0.01) {
-          dynamicState.craters[i].depth = Math.max(
-            0,
-            dynamicState.craters[i].depth - clampedDt * 0.085
-          )
-        }
+        const c = dynamicState.craters[i]
+        if (c.depth > 0.01) c.depth = Math.max(0, c.depth - clampedDt * 0.085)
       }
-
-      // Decay sun-blotting dust cloud occlusion smoothly
       dustOcclude = Math.max(0, dustOcclude - clampedDt * 0.13)
 
-      // -------------------------------------------------------------
-      // STATE 1 & 2: SUBTERRANEAN PATROL & PUMP-ATTRACTED APPROACH
-      // -------------------------------------------------------------
       if (phase === 'patrol' || phase === 'approaching') {
-        group.visible = false
-        breachDrama += (0 - breachDrama) * (1 - Math.exp(-3.0 * clampedDt))
-
-        if (pumpActive && pumpPos) {
-          phase = 'approaching'
-        } else {
-          phase = 'patrol'
-        }
-
-        if (phase === 'patrol') {
-          // Orbit continuously around player's broad region (~190-290m) so you can always spot its
-          // colossal subterranean wake, collapsing dune crests, and dust plumes in the distance!
-          patrolAngle += clampedDt * 0.115
-          const orbitRadius = 215 + Math.sin(patrolAngle * 1.7) * 58
-          const targetX = playerPos.x + Math.cos(patrolAngle) * orbitRadius
-          const targetZ = playerPos.z + Math.sin(patrolAngle) * orbitRadius
-
-          const desiredHeading = Math.atan2(targetZ - subPos.y, targetX - subPos.x)
-          let dh = desiredHeading - subHeading
-          while (dh > Math.PI) dh -= Math.PI * 2
-          while (dh < -Math.PI) dh += Math.PI * 2
-          subHeading += dh * Math.min(1, clampedDt * 1.15)
-          subSpeed += (28.0 - subSpeed) * Math.min(1, clampedDt * 1.8)
-
-          // Relax funnel if no pump active
-          dynamicState.funnel.depth *= Math.exp(-2.2 * clampedDt)
-        } else if (phase === 'approaching' && pumpPos) {
-          // Bank smoothly and ACCELERATE straight toward the rhythmic sand pump!
-          const dx = pumpPos.x - subPos.x
-          const dz = pumpPos.z - subPos.y
-          const distToPump = Math.hypot(dx, dz)
-
-          const desiredHeading = Math.atan2(dz, dx)
-          let dh = desiredHeading - subHeading
-          while (dh > Math.PI) dh -= Math.PI * 2
-          while (dh < -Math.PI) dh += Math.PI * 2
-          // Tighter turning radius as it locks on
-          const turnRate = distToPump < 120 ? 3.2 : 2.1
-          subHeading += dh * Math.min(1, clampedDt * turnRate)
-
-          // Accelerate dramatically as it closes in on the thumper!
-          const targetSpd = distToPump < 150 ? 54.0 : 44.0
-          subSpeed += (targetSpd - subSpeed) * Math.min(1, clampedDt * 2.5)
-
-          // Open widening draining sand funnel around the pump as worm closes within 155m!
-          const funnelFactor = Math.max(0, Math.min(1, 1.0 - (distToPump - 14) / 140))
-          dynamicState.funnel.x = pumpPos.x
-          dynamicState.funnel.z = pumpPos.z
-          dynamicState.funnel.radius = 6.0 + funnelFactor * 28.0
-          dynamicState.funnel.depth = funnelFactor * 7.2
-          dynamicState.funnel.swirlPhase += clampedDt * (1.2 + funnelFactor * 2.8)
-
-          // Emit swirling loose sand draining inward into the widening funnel!
-          if (funnelFactor > 0.08) {
-            const drainCount = Math.floor(2 + funnelFactor * 8)
-            for (let k = 0; k < drainCount; k++) {
-              const ang = Math.random() * Math.PI * 2
-              const r = dynamicState.funnel.radius * (0.35 + Math.random() * 0.72)
-              const px = pumpPos.x + Math.cos(ang) * r
-              const pz = pumpPos.z + Math.sin(ang) * r
-              const py = sampleDuneHeight(px, pz, dynamicState) + 0.2
-              particles.emitSand(
-                px,
-                py,
-                pz,
-                -Math.cos(ang) * (4 + funnelFactor * 7) - Math.sin(ang) * 2.5,
-                0.8 + Math.random() * 1.4,
-                -Math.sin(ang) * (4 + funnelFactor * 7) + Math.cos(ang) * 2.5,
-                0.24 + Math.random() * 0.22,
-                0.95 + Math.random() * 0.45,
-                0.35
-              )
-            }
-            particles.applyFunnelPull(
-              pumpPos.x,
-              pumpPos.y - dynamicState.funnel.depth,
-              pumpPos.z,
-              dynamicState.funnel.radius * 1.15,
-              18 * funnelFactor,
-              clampedDt
-            )
-          }
-
-          // TRIGGER VIOLENT BREACH ERUPTION right under the Sand Pump!
-          if (distToPump < 15.0) {
-            phase = 'breaching'
-            breachOrigin.set(pumpPos.x, sampleBaseDuneHeight(pumpPos.x, pumpPos.z), pumpPos.z)
-            breachBaseY = breachOrigin.y
-
-            // Choose an awe-inspiring breach arc direction: continue along worm's approach heading,
-            // nudged slightly oblique to the player if it would land directly on top of the camera
-            const appX = Math.cos(subHeading)
-            const appZ = Math.sin(subHeading)
-            const toPlayerX = playerPos.x - pumpPos.x
-            const toPlayerZ = playerPos.z - pumpPos.z
-            const playerDist = Math.hypot(toPlayerX, toPlayerZ)
-            let dirX = appX
-            let dirZ = appZ
-            if (playerDist > 1) {
-              const dot = (appX * toPlayerX + appZ * toPlayerZ) / playerDist
-              if (dot > 0.75 && playerDist < 95) {
-                // Veer slightly sideways so the full colossal arc frames cinematically!
-                dirX = -toPlayerZ / playerDist * 0.65 + appX * 0.75
-                dirZ = toPlayerX / playerDist * 0.65 + appZ * 0.75
-                const norm = Math.hypot(dirX, dirZ)
-                dirX /= norm
-                dirZ /= norm
-              }
-            }
-            breachDir.set(dirX, dirZ)
-            breachArcDist = 2.0
-            breachSlammed = false
-            breachBuriedPump = false
-            breachPeakHeight = 76 + Math.random() * 14
-            breachSpan = 88 + Math.random() * 14
-            breachSpeed = 48.0
-            group.visible = true
-
-            // Carve violent eruption pit immediately under the pump
-            addCrater(
-              dynamicState,
-              breachOrigin.x,
-              breachOrigin.z,
-              breachDir.x,
-              breachDir.y,
-              24,
-              19,
-              8.5
-            )
-            dustOcclude = Math.max(dustOcclude, 0.78)
-            callbacks.onBreachErupt(breachOrigin)
-
-            // Massive initial sand explosion skyward!
-            for (let k = 0; k < 140; k++) {
-              const ang = Math.random() * Math.PI * 2
-              const rad = 3 + Math.random() * 14
-              const outSpd = 6 + Math.random() * 20
-              particles.emitSand(
-                breachOrigin.x + Math.cos(ang) * rad,
-                breachBaseY + 1 + Math.random() * 6,
-                breachOrigin.z + Math.sin(ang) * rad,
-                Math.cos(ang) * outSpd + breachDir.x * 8,
-                18 + Math.random() * 34,
-                Math.sin(ang) * outSpd + breachDir.y * 8,
-                0.75 + Math.random() * 1.15,
-                2.0 + Math.random() * 1.6,
-                0.95
-              )
-            }
-            for (let k = 0; k < 42; k++) {
-              const ang = Math.random() * Math.PI * 2
-              const rad = Math.random() * 16
-              particles.emitDust(
-                breachOrigin.x + Math.cos(ang) * rad,
-                breachBaseY + 3 + Math.random() * 10,
-                breachOrigin.z + Math.sin(ang) * rad,
-                Math.cos(ang) * (5 + Math.random() * 12),
-                12 + Math.random() * 18,
-                Math.sin(ang) * (5 + Math.random() * 12),
-                7.5 + Math.random() * 7,
-                6.5,
-                4.2 + Math.random() * 2.2,
-                0.56
-              )
-            }
-          }
-        }
-
-        // Advance subterranean position & update surging wake + trailing collapsed trench
-        subPos.x += Math.cos(subHeading) * subSpeed * clampedDt
-        subPos.y += Math.sin(subHeading) * subSpeed * clampedDt
-
-        const surfaceY = sampleBaseDuneHeight(subPos.x, subPos.y)
-        headWorldPos.set(subPos.x, surfaceY + 4.0, subPos.y)
-
-        // Record wake trail smoothly
-        wakeSampleTimer += clampedDt
-        if (wakeSampleTimer >= 0.28) {
-          wakeSampleTimer = 0
-          for (let i = MAX_WAKE_POINTS - 1; i > 0; i--) {
-            wakeTrail[i].x = wakeTrail[i - 1].x
-            wakeTrail[i].z = wakeTrail[i - 1].z
-            wakeTrail[i].age = wakeTrail[i - 1].age + 0.28
-          }
-        }
-        wakeTrail[0].x = subPos.x
-        wakeTrail[0].z = subPos.y
-        wakeTrail[0].age = 0
-
-        // Push wake points into dynamic terrain shader!
-        const approachBoost = phase === 'approaching' ? 1.38 : 1.0
-        for (let i = 0; i < MAX_WAKE_POINTS; i++) {
-          const wp = dynamicState.wakePoints[i]
-          wp.x = wakeTrail[i].x
-          wp.z = wakeTrail[i].z
-          if (i === 0) {
-            // Surging subterranean bow swell rolling under the dunes!
-            wp.radius = 23.0 * approachBoost
-            wp.intensity = 10.5 * approachBoost
-          } else if (i === 1) {
-            // Transitioning shoulder behind bow wave
-            wp.radius = 20.0 * approachBoost
-            wp.intensity = 5.2 * approachBoost
-          } else {
-            // Buckled, collapsed trailing trough behind the worm's wake
-            const decay = 1.0 - (i - 1) / MAX_WAKE_POINTS
-            wp.radius = 16.5 + i * 1.1
-            wp.intensity = -5.2 * decay * approachBoost
-          }
-        }
-
-        // Spawn heavy billowing dust plumes & tumbling sand along the subterranean wake!
-        wakeDustAccum += clampedDt * (phase === 'approaching' ? 32 : 17)
-        while (wakeDustAccum >= 1) {
-          wakeDustAccum -= 1
-          const behind = Math.random() * 34
-          const side = (Math.random() - 0.5) * 24
-          const px = subPos.x - Math.cos(subHeading) * behind - Math.sin(subHeading) * side
-          const pz = subPos.y - Math.sin(subHeading) * behind + Math.cos(subHeading) * side
-          const py = sampleDuneHeight(px, pz, dynamicState)
-
-          particles.emitDust(
-            px,
-            py + 1.5 + Math.random() * 3,
-            pz,
-            -Math.cos(subHeading) * 3 + (Math.random() - 0.5) * 4,
-            4.5 + Math.random() * 5.5 * approachBoost,
-            -Math.sin(subHeading) * 3 + (Math.random() - 0.5) * 4,
-            4.2 + Math.random() * 4.5,
-            4.8,
-            3.2 + Math.random() * 1.8,
-            0.38 * Math.min(approachBoost, 1.25)
-          )
-
-          // Buckling crest sand spray kicked up at the surging bow wave
-          if (Math.random() < 0.72) {
-            particles.emitSand(
-              subPos.x + (Math.random() - 0.5) * 18,
-              surfaceY + 6.0,
-              subPos.y + (Math.random() - 0.5) * 18,
-              (Math.random() - 0.5) * 12,
-              6.5 + Math.random() * 9.5 * approachBoost,
-              (Math.random() - 0.5) * 12,
-              0.55 + Math.random() * 0.65,
-              1.3 + Math.random() * 0.8
-            )
-          }
-        }
-      }
-      // -------------------------------------------------------------
-      // STATE 3 & 4: VIOLENT BREACH, SKYWARD ARC & DEAFENING SLAM!
-      // -------------------------------------------------------------
-      else if (phase === 'breaching' || phase === 'submerging') {
-        group.visible = true
-
-        // Ease speed dramatically: explosive launch -> majestic heavy apex hang -> accelerating slam!
-        const arcProgress = breachArcDist / 190.0
-        const speedCurve =
-          arcProgress < 0.35
-            ? 56.0
-            : arcProgress < 0.72
-              ? 36.0 // Hang dramatically at skyward apex so player feels monumental weight!
-              : 54.0
-        breachSpeed += (speedCurve - breachSpeed) * Math.min(1, clampedDt * 3.5)
-        breachArcDist += breachSpeed * clampedDt
-
-        // Soften subterranean wake points while worm is airborne
-        for (let i = 0; i < MAX_WAKE_POINTS; i++) {
-          dynamicState.wakePoints[i].intensity *= Math.exp(-2.8 * clampedDt)
-        }
-        dynamicState.funnel.depth *= Math.exp(-1.5 * clampedDt)
-
-        // Bury the sand pump as the colossal body rips through and blankets the site
-        if (!breachBuriedPump && breachArcDist > 26) {
-          breachBuriedPump = true
-          callbacks.onBuryPump()
-        }
-
-        // Update all 46 overlapping armored segments along the 3D breach spline!
-        let visibleSegments = 0
-        for (let i = 0; i < SEGMENT_COUNT; i++) {
-          const segS = breachArcDist - i * SEGMENT_SPACING
-          evaluateBreachPath(segS, time, _segPos)
-          evaluateBreachPath(segS + 2.5, time, _segAhead)
-
-          const seg = segments[i]
-          seg.position.copy(_segPos)
-
-          // Orient segment tangent along breach trajectory with subtle rolling twist
-          _dummyMat.lookAt(_segAhead, _segPos, _lookUp)
-          seg.quaternion.setFromRotationMatrix(_dummyMat)
-          seg.rotateZ(Math.sin(time * 1.4 - i * 0.14) * 0.25)
-
-          const localGround = sampleBaseDuneHeight(_segPos.x, _segPos.z)
-          const above = _segPos.y > localGround - segmentRadii[i] * 1.35
-          seg.visible = above
-          if (above) visibleSegments++
-
-          if (i === 0) {
-            headWorldPos.copy(_segPos)
-          }
-        }
-        syncBodyInstances()
-
-        // Flare the massive circular maw wide open as the leviathan surges skyward!
-        const mawFlare =
-          arcProgress < 1.0
-            ? Math.sin(Math.min(arcProgress, 1.0) * Math.PI) * 0.58 + 0.18
-            : 0.12
-        for (let p = 0; p < jawPetals.length; p++) {
-          jawPetals[p].rotation.y = -mawFlare + Math.sin(time * 5 + p) * 0.04
-        }
-        for (let r = 0; r < toothRings.length; r++) {
-          const s = 1.0 + mawFlare * 0.14
-          toothRings[r].scale.set(s, s, 1)
-          toothRings[r].rotation.z = Math.sin(time * 2.2 + r) * 0.05
-        }
-
-        // HEAVY CURTAINS OF SAND CASCADING OFF RISING & ARCHING BODY SEGMENTS!
-        if (visibleSegments > 0) {
-          breachSandAccum += clampedDt * 185
-          while (breachSandAccum >= 1) {
-            breachSandAccum -= 1
-            const segIdx = Math.floor(Math.random() * Math.min(SEGMENT_COUNT, 34))
-            const seg = segments[segIdx]
-            if (!seg.visible) continue
-            const r = segmentRadii[segIdx]
-            const ang = Math.random() * Math.PI * 2
-            const sx = seg.position.x + Math.cos(ang) * r * 0.98
-            const sy = seg.position.y + Math.sin(ang) * r * 0.85
-            const sz = seg.position.z + Math.sin(ang) * r * 0.98
-            particles.emitSand(
-              sx,
-              sy,
-              sz,
-              Math.cos(ang) * (3 + Math.random() * 6),
-              -3.5 - Math.random() * 8.0,
-              Math.sin(ang) * (3 + Math.random() * 6),
-              0.68 + Math.random() * 0.92,
-              1.85 + Math.random() * 1.35,
-              1.15
-            )
-          }
-
-          // Billowing sun-blotting dust clouds around exit crater & airborne body
-          breachDustAccum += clampedDt * 26
-          while (breachDustAccum >= 1) {
-            breachDustAccum -= 1
-            const pickBody = Math.random() < 0.6
-            if (pickBody) {
-              const segIdx = Math.floor(Math.random() * 24)
-              const seg = segments[segIdx]
-              if (seg.visible) {
-                particles.emitDust(
-                  seg.position.x + (Math.random() - 0.5) * 14,
-                  seg.position.y + (Math.random() - 0.5) * 10,
-                  seg.position.z + (Math.random() - 0.5) * 14,
-                  (Math.random() - 0.5) * 8,
-                  2.5 + Math.random() * 5,
-                  (Math.random() - 0.5) * 8,
-                  6.5 + Math.random() * 6,
-                  5.2,
-                  3.8 + Math.random() * 1.6,
-                  0.45
-                )
-              }
-            } else {
-              // Continuous boiling dust from exit hole
-              particles.emitDust(
-                breachOrigin.x + (Math.random() - 0.5) * 20,
-                breachBaseY + 3,
-                breachOrigin.z + (Math.random() - 0.5) * 20,
-                (Math.random() - 0.5) * 10,
-                8 + Math.random() * 11,
-                (Math.random() - 0.5) * 10,
-                7.0 + Math.random() * 5,
-                6.2,
-                3.6 + Math.random() * 1.8,
-                0.48
-              )
-            }
-          }
-        }
-
-        // DEAFENING IMPACT SLAM WHEN THE MASSIVE HEAD CRASHES BACK INTO THE DUNES!
-        if (!breachSlammed && breachArcDist >= 188.0) {
-          breachSlammed = true
-          phase = 'submerging'
-          const slamX = breachOrigin.x + breachDir.x * breachSpan
-          const slamZ = breachOrigin.z + breachDir.y * breachSpan
-          const slamY = sampleBaseDuneHeight(slamX, slamZ)
-          const slamPos = new THREE.Vector3(slamX, slamY, slamZ)
-
-          // Carve colossal churning trench connecting eruption pit & impact slam across desert floor!
-          addCrater(
-            dynamicState,
-            breachOrigin.x + breachDir.x * (breachSpan * 0.58),
-            breachOrigin.z + breachDir.y * (breachSpan * 0.58),
-            breachDir.x,
-            breachDir.y,
-            breachSpan * 0.92,
-            23.0,
-            9.2
-          )
-
-          dustOcclude = 0.92
-          callbacks.onBreachSlam(slamPos)
-
-          // Colossal radial shockwave wall of displaced sand & billowing dust!
-          for (let k = 0; k < 180; k++) {
-            const ang = (k / 180) * Math.PI * 2 + Math.random() * 0.1
-            const outSpd = 12 + Math.random() * 28
-            particles.emitSand(
-              slamX + Math.cos(ang) * (6 + Math.random() * 10),
-              slamY + 1.5,
-              slamZ + Math.sin(ang) * (6 + Math.random() * 10),
-              Math.cos(ang) * outSpd + breachDir.x * 10,
-              14 + Math.random() * 28,
-              Math.sin(ang) * outSpd + breachDir.y * 10,
-              0.85 + Math.random() * 1.25,
-              2.2 + Math.random() * 1.7,
-              1.0
-            )
-          }
-          for (let k = 0; k < 56; k++) {
-            const ang = (k / 56) * Math.PI * 2 + Math.random() * 0.2
-            const spd = 8 + Math.random() * 18
-            particles.emitDust(
-              slamX + Math.cos(ang) * 10,
-              slamY + 4 + Math.random() * 6,
-              slamZ + Math.sin(ang) * 10,
-              Math.cos(ang) * spd,
-              8 + Math.random() * 16,
-              Math.sin(ang) * spd,
-              9.0 + Math.random() * 8,
-              7.5,
-              5.0 + Math.random() * 2.5,
-              0.58
-            )
-          }
-        }
-
-        // Keep sun-dimming atmospheric dust high during main airborne arc
-        if (breachArcDist < 220) {
-          dustOcclude = Math.max(dustOcclude, 0.55 * Math.sin(Math.min(breachArcDist / 220, 1) * Math.PI))
-        }
-
-        const targetDrama = breachArcDist < 235 ? 1.0 : 0.0
-        breachDrama += (targetDrama - breachDrama) * (1 - Math.exp(-3.2 * clampedDt))
-
-        // Finish breach once the entire 200m tail submerges beneath the churning trench
-        const tailS = breachArcDist - (SEGMENT_COUNT - 1) * SEGMENT_SPACING
-        if (tailS > 225) {
-          phase = 'patrol'
-          group.visible = false
-          // Resume patrolling seamlessly from the slam exit heading
-          const exitPos = evaluateBreachPath(breachArcDist, time, _evalTmp)
-          subPos.set(exitPos.x, exitPos.z)
-          subHeading = Math.atan2(breachDir.y, breachDir.x)
-          subSpeed = 30.0
-          patrolAngle = Math.atan2(subPos.y - playerPos.z, subPos.x - playerPos.x)
-          for (let i = 0; i < MAX_WAKE_POINTS; i++) {
-            wakeTrail[i].x = subPos.x - breachDir.x * i * 14
-            wakeTrail[i].z = subPos.y - breachDir.y * i * 14
-          }
-        }
+        updateUnderground(clampedDt, ctx)
+      } else if (phase === 'breaching' || phase === 'submerging') {
+        updateBreach(clampedDt, time, ctx)
+      } else {
+        updateSurface(clampedDt, time, ctx)
       }
 
-      // -------------------------------------------------------------
-      // UPDATE TELEMETRY FOR AUDIO, CAMERA SHAKE & COMPASS HUD
-      // -------------------------------------------------------------
-      const dxP = headWorldPos.x - playerPos.x
-      const dzP = headWorldPos.z - playerPos.z
-      const distPlayer = Math.hypot(dxP, dzP)
-
-      let distPump = 999
-      if (pumpPos) {
-        distPump = Math.hypot(headWorldPos.x - pumpPos.x, headWorldPos.z - pumpPos.z)
-      }
-
-      // Ground tremor builds steadily as worm passes nearby or breaches
-      let tremor = 0
+      // Telemetry for audio, camera shake and HUD
+      const distPlayer = Math.hypot(headWorldPos.x - playerPos.x, headWorldPos.z - playerPos.z)
+      let tremor: number
       if (phase === 'breaching' || phase === 'submerging') {
         tremor = Math.max(0.35, 1.0 - distPlayer / 380)
+      } else if (phase === 'ridden') {
+        tremor = 0.22
+      } else if (phase === 'stunned' || phase === 'diving') {
+        tremor = Math.pow(Math.max(0, 1.0 - distPlayer / 220), 1.3) * 0.55
       } else {
         const range = phase === 'approaching' ? 320 : 250
         const raw = Math.max(0, 1.0 - distPlayer / range)
@@ -1072,12 +1312,13 @@ export function createSandWorm(): SandWorm {
 
       telemetry.phase = phase
       telemetry.distanceToPlayer = distPlayer
-      telemetry.distanceToPump = distPump
-      telemetry.bearingRad = Math.atan2(dxP, dzP)
       telemetry.tremorIntensity = tremor
       telemetry.breachDrama = breachDrama
       telemetry.dustOcclude = dustOcclude
-      telemetry.isAboveGround = phase === 'breaching' || phase === 'submerging'
+      telemetry.isAboveGround = phase !== 'patrol' && phase !== 'approaching'
+      telemetry.canMount = canMount
+      telemetry.stunRemaining = phase === 'stunned' ? Math.max(0, stunTimer) : 0
+      telemetry.rideEnergy = rideEnergy
     },
 
     dispose() {

@@ -6,6 +6,7 @@ import {
   sampleDuneNormal,
 } from '../world/duneMath'
 import type { SandParticlePool } from '../world/particleSystem'
+import type { WormMountPose } from '../entities/sandWorm'
 
 export interface PlayerInput {
   forward: boolean
@@ -24,8 +25,15 @@ export interface PlayerCharacter {
   isGrounded: boolean
   isSliding: boolean
   speed: number
+  isRiding: boolean
   triggerPlantAnimation: () => void
   setHolsterPumpVisible: (visible: boolean) => void
+  /** Add an instant velocity change (vaulting off the worm, being thrown by the maw) */
+  applyImpulse: (vx: number, vy: number, vz: number) => void
+  /**
+   * @param mount When riding, the worm's mount pose; the character is locked to it
+   *              and movement input is ignored.
+   */
   update: (
     dt: number,
     time: number,
@@ -33,7 +41,8 @@ export interface PlayerCharacter {
     cameraYaw: number,
     dynamicState: DynamicTerrainState,
     particles: SandParticlePool,
-    onFootstep: (intensity: number, isSlide: boolean) => void
+    onFootstep: (intensity: number, isSlide: boolean) => void,
+    mount: WormMountPose | null
   ) => void
   dispose: () => void
 }
@@ -281,7 +290,7 @@ export function createPlayerCharacter(): PlayerCharacter {
   const rightArm = buildArm(1)
 
   // ---------------------------------------------------------------
-  // DYNAMIC WIND-BILLOWING CLOAK & SCARF (VERTEX ANIMATED!)
+  // DYNAMIC WIND-BILLOWING CLOAK & SCARF (VERTEX ANIMATED)
   // ---------------------------------------------------------------
   const cloakSegX = 6
   const cloakSegY = 12
@@ -321,6 +330,7 @@ export function createPlayerCharacter(): PlayerCharacter {
   let plantAnimTimer = 0
   let landingSquash = 0
   let jumpWasDown = false
+  let isRiding = false
 
   const _moveDir = new THREE.Vector3()
   const _slopeNormal = new THREE.Vector3()
@@ -368,6 +378,37 @@ export function createPlayerCharacter(): PlayerCharacter {
     geo.computeVertexNormals()
   }
 
+  /** Crouched on the worm's back, gripping the grapnel lines. */
+  const updateRiding = (time: number, mount: WormMountPose) => {
+    isRiding = true
+    isGrounded = true
+    isSliding = false
+    position.copy(mount.position)
+    velocity.copy(mount.velocity)
+    facingYaw = Math.atan2(mount.forward.x, mount.forward.z)
+    group.position.copy(position)
+    group.rotation.y = facingYaw
+
+    const sway = Math.sin(time * 2.2) * 0.04
+    hips.position.y = 0.7 + Math.sin(time * 4.4) * 0.02
+    torso.rotation.x = 0.42
+    torso.rotation.z = sway
+    leftLeg.hipPivot.rotation.x = -0.9
+    rightLeg.hipPivot.rotation.x = -0.6
+    leftLeg.kneePivot.rotation.x = 1.25
+    rightLeg.kneePivot.rotation.x = 1.0
+    leftArm.shoulder.rotation.x = -1.1
+    rightArm.shoulder.rotation.x = -1.1
+    leftArm.shoulder.rotation.z = 0.25
+    rightArm.shoulder.rotation.z = -0.25
+    leftArm.elbow.rotation.x = -0.5
+    rightArm.elbow.rotation.x = -0.5
+
+    // Cloak streams straight back in the headwind
+    updateCloth(cloakGeo, cloakBasePos, sway * 2, -0.9, time * 1.6, 0.16, 1.0, 0)
+    updateCloth(scarfGeo, scarfBasePos, sway * 3, -1.3, time * 2.1, 0.24, 1.25, 2.4)
+  }
+
   return {
     group,
     position,
@@ -384,6 +425,19 @@ export function createPlayerCharacter(): PlayerCharacter {
     get speed() {
       return Math.hypot(velocity.x, velocity.z)
     },
+    get isRiding() {
+      return isRiding
+    },
+
+    applyImpulse(vx, vy, vz) {
+      velocity.x += vx
+      velocity.y += vy
+      velocity.z += vz
+      if (vy > 0) {
+        isGrounded = false
+        coyoteTimer = 0
+      }
+    },
 
     triggerPlantAnimation() {
       plantAnimTimer = 0.65
@@ -393,8 +447,18 @@ export function createPlayerCharacter(): PlayerCharacter {
       holsterPump.visible = visible
     },
 
-    update(dt, time, input, cameraYaw, dynamicState, particles, onFootstep) {
+    update(dt, time, input, cameraYaw, dynamicState, particles, onFootstep, mount) {
       const clampedDt = Math.min(dt, 0.05)
+
+      if (mount) {
+        updateRiding(time, mount)
+        return
+      }
+      if (isRiding) {
+        // Just let go: keep the worm's momentum (the caller adds the vault impulse)
+        isRiding = false
+        isGrounded = false
+      }
 
       // 1. Desired movement direction relative to camera yaw
       let moveX = 0
@@ -433,7 +497,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       const isDescendingSteep =
         isGrounded && slopeSteepness > 0.055 && moveAlongDownhill > 0.35
 
-      // Exhilarating Journey-style dune sand-glide when sprinting downhill!
+      // Sand-glide when sprinting down steep slopes
       isSliding = isDescendingSteep && (input.sprint || slopeSteepness > 0.1)
 
       let targetSpeed = 0
@@ -585,7 +649,7 @@ export function createPlayerCharacter(): PlayerCharacter {
         }
       }
 
-      // Continuous sand spray while dune-gliding down steep slip faces!
+      // Continuous sand spray while dune-gliding down steep slip faces
       if (isSliding && horizSpeed > 4.0) {
         slideEmitAccum += clampedDt * 55
         while (slideEmitAccum >= 1) {

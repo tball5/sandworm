@@ -14,6 +14,10 @@ export interface DesertSoundEngine {
   playPumpThump: (distance: number) => void
   playBreachErupt: (distance: number) => void
   playBreachSlam: (distance: number) => void
+  /** Grapnel biting into the worm's armor */
+  playHookLatch: () => void
+  /** Rushing air when vaulting off or being thrown */
+  playVault: () => void
   dispose: () => void
 }
 
@@ -422,6 +426,62 @@ export function createDesertSoundEngine(): DesertSoundEngine {
       waveFilt.connect(waveG)
       waveG.connect(masterGain)
       wave.start(now, 0, 3.6)
+    },
+
+    playHookLatch() {
+      if (!initialized || !ctx || !masterGain || !pinkBuffer || ctx.state !== 'running') return
+      const now = ctx.currentTime
+      // Two quick metallic bites followed by a short grinding scrape
+      for (let k = 0; k < 2; k++) {
+        const t = now + k * 0.09
+        const osc = ctx.createOscillator()
+        osc.type = 'square'
+        osc.frequency.setValueAtTime(520 - k * 140, t)
+        osc.frequency.exponentialRampToValueAtTime(90, t + 0.12)
+        const g = ctx.createGain()
+        g.gain.setValueAtTime(0.12, t)
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.14)
+        osc.connect(g)
+        g.connect(masterGain)
+        osc.start(t)
+        osc.stop(t + 0.16)
+      }
+      const scrape = ctx.createBufferSource()
+      scrape.buffer = pinkBuffer
+      const filt = ctx.createBiquadFilter()
+      filt.type = 'bandpass'
+      filt.frequency.setValueAtTime(1400, now + 0.15)
+      filt.frequency.exponentialRampToValueAtTime(380, now + 0.6)
+      filt.Q.value = 3.5
+      const sg = ctx.createGain()
+      sg.gain.setValueAtTime(0.001, now + 0.15)
+      sg.gain.linearRampToValueAtTime(0.16, now + 0.2)
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.65)
+      scrape.connect(filt)
+      filt.connect(sg)
+      sg.connect(masterGain)
+      scrape.start(now + 0.15, Math.random() * 2, 0.55)
+    },
+
+    playVault() {
+      if (!initialized || !ctx || !masterGain || !pinkBuffer || ctx.state !== 'running') return
+      const now = ctx.currentTime
+      const src = ctx.createBufferSource()
+      src.buffer = pinkBuffer
+      const filt = ctx.createBiquadFilter()
+      filt.type = 'bandpass'
+      filt.frequency.setValueAtTime(380, now)
+      filt.frequency.exponentialRampToValueAtTime(2200, now + 0.35)
+      filt.frequency.exponentialRampToValueAtTime(600, now + 1.1)
+      filt.Q.value = 0.9
+      const g = ctx.createGain()
+      g.gain.setValueAtTime(0.001, now)
+      g.gain.linearRampToValueAtTime(0.32, now + 0.12)
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.2)
+      src.connect(filt)
+      filt.connect(g)
+      g.connect(masterGain)
+      src.start(now, Math.random() * 2, 1.25)
     },
 
     dispose() {

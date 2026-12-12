@@ -13,11 +13,15 @@ const INITIAL_HUD: HudSnapshot = {
   wormBearingDeg: 0,
   tremorIntensity: 0,
   pumpStatus: 'carried',
-  pumpDistance: 0,
+  action: { kind: 'plant_pump', label: 'Plant sand pump', key: 'E' },
+  stunRemaining: 0,
+  rideEnergy: 1,
+  banner: null,
   isSliding: false,
   isPointerLocked: false,
   isMuted: false,
   breachCount: 0,
+  rideCount: 0,
 }
 
 export function App() {
@@ -57,8 +61,8 @@ export function App() {
     worldRef.current?.startExperience()
   }, [])
 
-  const handleDeployPump = useCallback(() => {
-    worldRef.current?.deployOrTogglePump()
+  const handlePrimaryAction = useCallback(() => {
+    worldRef.current?.performPrimaryAction()
   }, [])
 
   const handleToggleMute = useCallback(() => {
@@ -133,7 +137,7 @@ export function App() {
           started={started}
           hud={hud}
           onStart={handleStart}
-          onDeployPump={handleDeployPump}
+          onPrimaryAction={handlePrimaryAction}
           onToggleMute={handleToggleMute}
           onFocusWorm={handleFocusWorm}
           onVirtualInput={handleVirtualInput}
