@@ -1,9 +1,9 @@
 import * as THREE from 'three'
 import { WIND_DIR } from './constants'
-import type { EnvironmentState } from './environmentCycle'
 
 export interface SandParticlePool {
   group: THREE.Group
+  /** Emit crisp sand grains (footsteps, pump ejecta, worm sand curtains, funnel drain) */
   emitSand: (
     x: number,
     y: number,
@@ -15,6 +15,7 @@ export interface SandParticlePool {
     life: number,
     gravityScale?: number
   ) => void
+  /** Emit soft billowing dust clouds (worm wake plumes, pump dust puffs, breach sun-blotting clouds) */
   emitDust: (
     x: number,
     y: number,
@@ -27,16 +28,11 @@ export interface SandParticlePool {
     life: number,
     opacity?: number
   ) => void
-  applyFunnelPull: (
-    cx: number,
-    cy: number,
-    cz: number,
-    radius: number,
-    strength: number,
-    dt: number
-  ) => void
+  /** Pull nearby active sand grains gently toward a draining funnel */
+  applyFunnelPull: (cx: number, cy: number, cz: number, radius: number, strength: number, dt: number) => void
+  /** Keep point sizes correct when the window moves between displays */
   setPixelRatio: (pixelRatio: number) => void
-  update: (dt: number, dustOcclude: number, env?: EnvironmentState) => void
+  update: (dt: number, dustOcclude: number) => void
   dispose: () => void
 }
 
@@ -58,7 +54,6 @@ export function createSandParticlePool(): SandParticlePool {
   const sGrav = new Float32Array(MAX_SAND)
   let sCursor = 0
   let sActive = 0
-  let sDirty = false
 
   const sandGeo = new THREE.BufferGeometry()
   const sPosAttr = new THREE.BufferAttribute(sPos, 3)
@@ -74,7 +69,6 @@ export function createSandParticlePool(): SandParticlePool {
   const sandUniforms = {
     uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
     uDustOcclude: { value: 0 },
-    uSandColor: { value: new THREE.Color(0.9, 0.72, 0.47) },
   }
 
   const sandMat = new THREE.ShaderMaterial({
@@ -101,14 +95,13 @@ export function createSandParticlePool(): SandParticlePool {
     `,
     fragmentShader: /* glsl */ `
       uniform float uDustOcclude;
-      uniform vec3 uSandColor;
       varying float vAlpha;
       void main() {
         vec2 c = gl_PointCoord - 0.5;
         float r2 = dot(c, c);
         if (r2 > 0.25) discard;
         float soft = pow(1.0 - r2 * 4.0, 1.35);
-        vec3 col = uSandColor * (1.0 - uDustOcclude * 0.25);
+        vec3 col = vec3(0.90, 0.72, 0.47) * (1.0 - uDustOcclude * 0.25);
         gl_FragColor = vec4(col, soft * vAlpha);
       }
     `,
@@ -133,7 +126,6 @@ export function createSandParticlePool(): SandParticlePool {
   const dSeed = new Float32Array(MAX_DUST)
   let dCursor = 0
   let dActive = 0
-  let dDirty = false
 
   for (let i = 0; i < MAX_DUST; i++) {
     dSeed[i] = Math.random() * 100
@@ -155,8 +147,6 @@ export function createSandParticlePool(): SandParticlePool {
   const dustUniforms = {
     uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
     uDustOcclude: { value: 0 },
-    uDustLight: { value: new THREE.Color(0.95, 0.79, 0.55) },
-    uDustDark: { value: new THREE.Color(0.66, 0.47, 0.29) },
   }
 
   const dustMat = new THREE.ShaderMaterial({
@@ -186,8 +176,6 @@ export function createSandParticlePool(): SandParticlePool {
     `,
     fragmentShader: /* glsl */ `
       uniform float uDustOcclude;
-      uniform vec3 uDustLight;
-      uniform vec3 uDustDark;
       varying float vAlpha;
       varying float vSeed;
 
@@ -212,6 +200,7 @@ export function createSandParticlePool(): SandParticlePool {
         vec2 c = gl_PointCoord - 0.5;
         float r2 = dot(c, c);
         if (r2 > 0.25) discard;
+        // Billowy multi-lobe cloud puff texture
         float ang = vSeed * 0.5;
         mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
         vec2 ruv = rot * c * 3.8 + vec2(vSeed, vSeed * 0.7);
@@ -220,8 +209,9 @@ export function createSandParticlePool(): SandParticlePool {
         float alpha = radial * smoothstep(0.15, 0.9, n + 0.18) * vAlpha;
         if (alpha < 0.004) discard;
 
+        // Sunlit top edge, warm shadowed underside for volumetric cloud depth
         float topLight = clamp(0.55 - gl_PointCoord.y * 0.9, 0.0, 1.0);
-        vec3 baseCol = mix(uDustDark, uDustLight, topLight);
+        vec3 baseCol = mix(vec3(0.66, 0.47, 0.29), vec3(0.95, 0.79, 0.55), topLight);
         baseCol *= (1.0 - uDustOcclude * 0.22);
         gl_FragColor = vec4(baseCol, alpha);
       }
@@ -251,7 +241,6 @@ export function createSandParticlePool(): SandParticlePool {
       sLife[i] = Math.max(life, 0.05)
       sGrav[i] = gravityScale
       sAlpha[i] = 0.85
-      sDirty = true
     },
 
     emitDust(x, y, z, vx, vy, vz, startSize, growRate, life, opacity = 0.42) {
@@ -271,7 +260,6 @@ export function createSandParticlePool(): SandParticlePool {
       dLife[i] = Math.max(life, 0.1)
       dMaxOp[i] = opacity
       dAlpha[i] = 0.01
-      dDirty = true
     },
 
     applyFunnelPull(cx, cy, cz, radius, strength, dt) {
@@ -286,8 +274,9 @@ export function createSandParticlePool(): SandParticlePool {
         if (distSq < r2 && distSq > 0.25) {
           const dist = Math.sqrt(distSq)
           const pull = (1.0 - dist / radius) * strength * dt
-          sVel[i3] += (dx / dist) * pull - (dz / dist) * pull * 0.45
-          sVel[i3 + 2] += (dz / dist) * pull + (dx / dist) * pull * 0.45
+          // Inward pull + subtle spiral swirl
+          sVel[i3] += ((dx / dist) * pull - (dz / dist) * pull * 0.45)
+          sVel[i3 + 2] += ((dz / dist) * pull + (dx / dist) * pull * 0.45)
           if (sPos[i3 + 1] > cy - 2) {
             sVel[i3 + 1] -= pull * 0.5
           }
@@ -300,90 +289,77 @@ export function createSandParticlePool(): SandParticlePool {
       dustUniforms.uPixelRatio.value = pixelRatio
     },
 
-    update(dt, dustOcclude, env) {
+    update(dt, dustOcclude) {
       sandUniforms.uDustOcclude.value = dustOcclude
       dustUniforms.uDustOcclude.value = dustOcclude
+      // Skip the full-pool walk and GPU re-upload when nothing is alive
+      const sandWasActive = sActive > 0
+      const dustWasActive = dActive > 0
 
-      if (env) {
-        sandUniforms.uSandColor.value.copy(env.sandCrest)
-        dustUniforms.uDustLight.value.copy(env.sandCrest)
-        dustUniforms.uDustDark.value.copy(env.dustColor)
+      const windX = WIND_DIR.x * 5.5
+      const windZ = WIND_DIR.y * 5.5
+
+      for (let i = 0; sandWasActive && i < MAX_SAND; i++) {
+        const life = sLife[i]
+        if (life <= 0) continue
+        const age = sAge[i] + dt
+        if (age >= life) {
+          sLife[i] = 0
+          sAlpha[i] = 0
+          sActive--
+          continue
+        }
+        sAge[i] = age
+        const i3 = i * 3
+        sVel[i3] += (windX - sVel[i3]) * 0.35 * dt
+        sVel[i3 + 1] -= 19.5 * sGrav[i] * dt
+        sVel[i3 + 2] += (windZ - sVel[i3 + 2]) * 0.35 * dt
+
+        sPos[i3] += sVel[i3] * dt
+        sPos[i3 + 1] += sVel[i3 + 1] * dt
+        sPos[i3 + 2] += sVel[i3 + 2] * dt
+
+        const t = age / life
+        sAlpha[i] = (t < 0.12 ? t / 0.12 : 1.0 - Math.pow((t - 0.12) / 0.88, 1.4)) * 0.82
       }
 
-      const windBoost = env ? 1.0 + env.haboobIntensity * 1.8 : 1.0
-      const windX = WIND_DIR.x * 5.5 * windBoost
-      const windZ = WIND_DIR.y * 5.5 * windBoost
-
-      if (sActive > 0 || sDirty) {
-        let updated = false
-        for (let i = 0; i < MAX_SAND; i++) {
-          const life = sLife[i]
-          if (life <= 0) continue
-          updated = true
-          const age = sAge[i] + dt
-          if (age >= life) {
-            sLife[i] = 0
-            sAlpha[i] = 0
-            sActive = Math.max(0, sActive - 1)
-            continue
-          }
-          sAge[i] = age
-          const i3 = i * 3
-          sVel[i3] += (windX - sVel[i3]) * 0.35 * dt
-          sVel[i3 + 1] -= 19.5 * sGrav[i] * dt
-          sVel[i3 + 2] += (windZ - sVel[i3 + 2]) * 0.35 * dt
-
-          sPos[i3] += sVel[i3] * dt
-          sPos[i3 + 1] += sVel[i3 + 1] * dt
-          sPos[i3 + 2] += sVel[i3 + 2] * dt
-
-          const t = age / life
-          sAlpha[i] = (t < 0.12 ? t / 0.12 : 1.0 - Math.pow((t - 0.12) / 0.88, 1.4)) * 0.82
+      for (let i = 0; dustWasActive && i < MAX_DUST; i++) {
+        const life = dLife[i]
+        if (life <= 0) continue
+        const age = dAge[i] + dt
+        if (age >= life) {
+          dLife[i] = 0
+          dAlpha[i] = 0
+          dActive--
+          continue
         }
-        if (updated || sDirty) {
-          sPosAttr.needsUpdate = true
-          sSizeAttr.needsUpdate = true
-          sAlphaAttr.needsUpdate = true
-          sDirty = false
-        }
+        dAge[i] = age
+        const i3 = i * 3
+        const drag = Math.exp(-0.65 * dt)
+        dVel[i3] = dVel[i3] * drag + WIND_DIR.x * 6.5 * (1.0 - drag)
+        dVel[i3 + 1] = dVel[i3 + 1] * drag + 0.85 * dt
+        dVel[i3 + 2] = dVel[i3 + 2] * drag + WIND_DIR.y * 6.5 * (1.0 - drag)
+
+        dPos[i3] += dVel[i3] * dt
+        dPos[i3 + 1] += dVel[i3 + 1] * dt
+        dPos[i3 + 2] += dVel[i3 + 2] * dt
+        dSize[i] += dGrow[i] * dt
+
+        const t = age / life
+        const fadeIn = Math.min(t / 0.16, 1.0)
+        const fadeOut = 1.0 - Math.pow(Math.max((t - 0.25) / 0.75, 0.0), 1.6)
+        dAlpha[i] = fadeIn * fadeOut * dMaxOp[i]
       }
 
-      if (dActive > 0 || dDirty) {
-        let updated = false
-        for (let i = 0; i < MAX_DUST; i++) {
-          const life = dLife[i]
-          if (life <= 0) continue
-          updated = true
-          const age = dAge[i] + dt
-          if (age >= life) {
-            dLife[i] = 0
-            dAlpha[i] = 0
-            dActive = Math.max(0, dActive - 1)
-            continue
-          }
-          dAge[i] = age
-          const i3 = i * 3
-          const drag = Math.exp(-0.65 * dt)
-          dVel[i3] = dVel[i3] * drag + WIND_DIR.x * 6.5 * windBoost * (1.0 - drag)
-          dVel[i3 + 1] = dVel[i3 + 1] * drag + 0.85 * dt
-          dVel[i3 + 2] = dVel[i3 + 2] * drag + WIND_DIR.y * 6.5 * windBoost * (1.0 - drag)
-
-          dPos[i3] += dVel[i3] * dt
-          dPos[i3 + 1] += dVel[i3 + 1] * dt
-          dPos[i3 + 2] += dVel[i3 + 2] * dt
-          dSize[i] += dGrow[i] * dt
-
-          const t = age / life
-          const fadeIn = Math.min(t / 0.16, 1.0)
-          const fadeOut = 1.0 - Math.pow(Math.max((t - 0.25) / 0.75, 0.0), 1.6)
-          dAlpha[i] = fadeIn * fadeOut * dMaxOp[i]
-        }
-        if (updated || dDirty) {
-          dPosAttr.needsUpdate = true
-          dSizeAttr.needsUpdate = true
-          dAlphaAttr.needsUpdate = true
-          dDirty = false
-        }
+      if (sandWasActive) {
+        sPosAttr.needsUpdate = true
+        sSizeAttr.needsUpdate = true
+        sAlphaAttr.needsUpdate = true
+      }
+      if (dustWasActive) {
+        dPosAttr.needsUpdate = true
+        dSizeAttr.needsUpdate = true
+        dAlphaAttr.needsUpdate = true
       }
     },
 

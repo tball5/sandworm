@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type TouchEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Hud } from './components/Hud'
 import type { PlayerInput } from './player/character'
 import {
@@ -12,31 +12,16 @@ const INITIAL_HUD: HudSnapshot = {
   wormDistance: 220,
   wormBearingDeg: 0,
   tremorIntensity: 0,
-  playerNoise: 0,
   pumpStatus: 'carried',
-  pumpDistance: 0,
-  pumpBearingDeg: 0,
-  monolithBearingDeg: 0,
-  monolithDistance: 230,
-  monolithName: 'SIROCCO SPIRE',
-  awakenedMonoliths: 0,
-  totalMonoliths: 5,
-  timePhase: 'HIGH SUN',
-  haboobIntensity: 0,
-  cameraHeadingDeg: 0,
+  action: { kind: 'plant_pump', label: 'Plant sand pump', key: 'E' },
+  stunRemaining: 0,
+  rideEnergy: 1,
+  banner: null,
   isSliding: false,
-  isWindSailing: false,
-  isOnSafeRock: false,
-  isRidingWorm: false,
-  canMountWorm: false,
-  contextAction: 'plant_pump',
-  contextLabel: 'Plant Sand Pump [E]',
-  swallowFlash: 0,
-  eventBanner: null,
   isPointerLocked: false,
   isMuted: false,
-  volume: 0.85,
   breachCount: 0,
+  rideCount: 0,
 }
 
 export function App() {
@@ -80,20 +65,23 @@ export function App() {
     worldRef.current?.performPrimaryAction()
   }, [])
 
-  const handleDismountWorm = useCallback(() => {
-    worldRef.current?.dismountWorm()
-  }, [])
-
   const handleToggleMute = useCallback(() => {
     worldRef.current?.toggleMute()
   }, [])
 
-  const handleSetVolume = useCallback((v: number) => {
-    worldRef.current?.setVolume(v)
-  }, [])
-
   const handleFocusWorm = useCallback(() => {
     worldRef.current?.focusWormNow()
+  }, [])
+
+  const endLookTouch = useCallback((e: TouchEvent) => {
+    const look = lookTouchRef.current
+    if (!look) return
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === look.id) {
+        lookTouchRef.current = null
+        return
+      }
+    }
   }, [])
 
   const handleVirtualInput = useCallback((partial: Partial<PlayerInput>) => {
@@ -102,11 +90,13 @@ export function App() {
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#1b120b]">
-      {/* 3D WebGL Viewport with identifier-tracked multi-touch orbit */}
+      {/* 3D WebGL Viewport */}
       <div
         ref={mountRef}
         className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
         onTouchStart={(e) => {
+          // Track one look-finger by identifier so a second finger on the D-pad
+          // doesn't hijack or reset the camera drag.
           if (!started || lookTouchRef.current) return
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i]
@@ -117,37 +107,20 @@ export function App() {
           }
         }}
         onTouchMove={(e) => {
-          if (!started || !lookTouchRef.current) return
+          const look = lookTouchRef.current
+          if (!started || !look) return
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i]
-            if (t.identifier === lookTouchRef.current.id) {
-              const dx = t.clientX - lookTouchRef.current.x
-              const dy = t.clientY - lookTouchRef.current.y
-              lookTouchRef.current.x = t.clientX
-              lookTouchRef.current.y = t.clientY
-              worldRef.current?.addTouchLook(dx * 1.4, dy * 1.4)
+            if (t.identifier === look.id) {
+              worldRef.current?.addTouchLook((t.clientX - look.x) * 1.4, (t.clientY - look.y) * 1.4)
+              look.x = t.clientX
+              look.y = t.clientY
               break
             }
           }
         }}
-        onTouchEnd={(e) => {
-          if (!lookTouchRef.current) return
-          for (let i = 0; i < e.changedTouches.length; i++) {
-            if (e.changedTouches[i].identifier === lookTouchRef.current.id) {
-              lookTouchRef.current = null
-              break
-            }
-          }
-        }}
-        onTouchCancel={(e) => {
-          if (!lookTouchRef.current) return
-          for (let i = 0; i < e.changedTouches.length; i++) {
-            if (e.changedTouches[i].identifier === lookTouchRef.current.id) {
-              lookTouchRef.current = null
-              break
-            }
-          }
-        }}
+        onTouchEnd={endLookTouch}
+        onTouchCancel={endLookTouch}
       />
 
       {webglError ? (
@@ -165,9 +138,7 @@ export function App() {
           hud={hud}
           onStart={handleStart}
           onPrimaryAction={handlePrimaryAction}
-          onDismountWorm={handleDismountWorm}
           onToggleMute={handleToggleMute}
-          onSetVolume={handleSetVolume}
           onFocusWorm={handleFocusWorm}
           onVirtualInput={handleVirtualInput}
         />

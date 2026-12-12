@@ -22,8 +22,7 @@ export interface SandPump {
     time: number,
     dynamicState: DynamicTerrainState,
     particles: SandParticlePool,
-    onThump: (pos: THREE.Vector3, strength: number) => void,
-    nightFactor?: number
+    onThump: (pos: THREE.Vector3, strength: number) => void
   ) => void
   dispose: () => void
 }
@@ -318,7 +317,7 @@ export function createSandPump(): SandPump {
     deployAt(x, z, dynamicState) {
       status = 'active'
       activeTime = 0
-      cycleTimer = 0.85 // First heavy strike lands quickly (~0.4s after planting!)
+      cycleTimer = 0.85 // First heavy strike lands quickly (~0.4s after planting)
       hasStruckThisCycle = false
       buryProgress = 0
       recoilOffset = 0
@@ -343,7 +342,7 @@ export function createSandPump(): SandPump {
       }
     },
 
-    update(dt, time, dynamicState, particles, onThump, nightFactor = 0) {
+    update(dt, time, dynamicState, particles, onThump) {
       // Always advance active concentric ripples so they finish fading naturally
       for (let i = 0; i < MAX_RIPPLES; i++) {
         const rp = dynamicState.ripples[i]
@@ -371,7 +370,7 @@ export function createSandPump(): SandPump {
         return
       }
 
-      // Active mechanical thumping!
+      // Active thumping cycle
       assembly.rotation.z *= Math.exp(-6 * dt)
       activeTime += dt
       cycleTimer += dt
@@ -384,7 +383,7 @@ export function createSandPump(): SandPump {
       const phase = cycleTimer / CYCLE_DURATION
       // 0.00 -> 0.58: heavy hydraulic lift
       // 0.58 -> 0.72: brief pressurized hold at top
-      // 0.72 -> 0.80: violent downward slam!
+      // 0.72 -> 0.80: downward slam
       // 0.80 -> 1.00: grounded dwell + vibration recoil
       let pistonY = 0
       if (phase < 0.58) {
@@ -399,14 +398,14 @@ export function createSandPump(): SandPump {
         pistonY = 0
       }
 
-      // Trigger strike impact right as hammer slams home!
+      // Trigger strike impact as the hammer lands
       if (phase >= 0.795 && !hasStruckThisCycle) {
         hasStruckThisCycle = true
         recoilOffset = 0.12
 
-        // Spawn concentric seismic ripple across the dunes (slots 0..3 reserved for pump)
+        // Spawn concentric seismic ripple across the dunes
         const rp = dynamicState.ripples[rippleCursor]
-        rippleCursor = (rippleCursor + 1) % 4
+        rippleCursor = (rippleCursor + 1) % MAX_RIPPLES
         rp.x = position.x
         rp.z = position.z
         rp.radius = 1.2
@@ -466,14 +465,12 @@ export function createSandPump(): SandPump {
       pistonGroup.position.y = pistonY
       assembly.position.y = -recoilOffset
 
-      // Beacon pulses brightly on each strike — and pops dramatically against indigo night!
-      const nightPop = 1.0 + nightFactor * 2.4
+      // Beacon pulses brightly on each strike
       const pulse = hasStruckThisCycle
         ? 0.7 + Math.exp(-(phase - 0.8) * 14) * 2.4
         : 0.45 + phase * 0.7
-      beaconMat.emissiveIntensity = pulse * nightPop
-      beaconLight.intensity = pulse * 2.8 * nightPop
-      beaconLight.distance = 14 + nightFactor * 28
+      beaconMat.emissiveIntensity = pulse
+      beaconLight.intensity = pulse * 2.8
 
       // Keep pump seated tightly in the shifting/draining funnel sand
       alignToTerrain(position.x, position.z, dynamicState)
