@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { SPRINT_SPEED } from '../player/character'
 import { RIDE_TUNING, WORM_TUNING } from './constants'
 
 // Guards against tuning edits that would break the game loop's assumptions.
@@ -11,8 +12,7 @@ describe('gameplay tuning', () => {
   })
 
   it('lets a sprinting player catch a stunned worm', () => {
-    const playerSprint = 12.6 // character.ts sprint speed
-    expect(WORM_TUNING.stunSpeedStart).toBeLessThan(playerSprint)
+    expect(WORM_TUNING.stunSpeedStart).toBeLessThan(SPRINT_SPEED)
     expect(WORM_TUNING.stunDuration).toBeGreaterThan(5)
   })
 

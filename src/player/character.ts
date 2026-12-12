@@ -1,10 +1,7 @@
 import * as THREE from 'three'
 import { WIND_DIR } from '../world/constants'
-import {
-  type DynamicTerrainState,
-  sampleDuneHeight,
-  sampleDuneNormal,
-} from '../world/duneMath'
+import { sampleDuneHeight } from '../world/duneMath'
+import type { Ground } from '../world/outposts'
 import type { SandParticlePool } from '../world/particleSystem'
 import type { WormMountPose } from '../entities/sandWorm'
 
@@ -26,6 +23,15 @@ export interface PlayerCharacter {
   isSliding: boolean
   speed: number
   isRiding: boolean
+  /** Standing on outpost rock: silent and out of the worm's reach */
+  isOnRock: boolean
+  /**
+   * 0..1 how loud the player's footsteps are on sand. Walking settles around 0.25,
+   * sprinting / sliding climbs toward 1; rock and standing still go quiet.
+   */
+  noise: number
+  /** Teleport (after being swallowed) */
+  respawnAt: (pos: THREE.Vector3) => void
   triggerPlantAnimation: () => void
   setHolsterPumpVisible: (visible: boolean) => void
   /** Add an instant velocity change (vaulting off the worm, being thrown by the maw) */
@@ -39,13 +45,21 @@ export interface PlayerCharacter {
     time: number,
     input: PlayerInput,
     cameraYaw: number,
-    dynamicState: DynamicTerrainState,
+    ground: Ground,
     particles: SandParticlePool,
-    onFootstep: (intensity: number, isSlide: boolean) => void,
+    onFootstep: (intensity: number, isSlide: boolean, isRock: boolean) => void,
     mount: WormMountPose | null
   ) => void
   dispose: () => void
 }
+
+/** Per-second rates at which footstep noise rises and settles */
+const NOISE_RISE = 0.22
+const NOISE_FALL = 0.3
+const NOISE_FALL_ROCK = 0.8
+
+/** Sprint speed on flat sand (m/s) */
+export const SPRINT_SPEED = 12.6
 
 export function createPlayerCharacter(): PlayerCharacter {
   const group = new THREE.Group()
@@ -331,6 +345,8 @@ export function createPlayerCharacter(): PlayerCharacter {
   let landingSquash = 0
   let jumpWasDown = false
   let isRiding = false
+  let isOnRock = false
+  let noise = 0
 
   const _moveDir = new THREE.Vector3()
   const _slopeNormal = new THREE.Vector3()
@@ -428,6 +444,20 @@ export function createPlayerCharacter(): PlayerCharacter {
     get isRiding() {
       return isRiding
     },
+    get isOnRock() {
+      return isOnRock
+    },
+    get noise() {
+      return noise
+    },
+
+    respawnAt(pos) {
+      position.copy(pos)
+      velocity.set(0, 0, 0)
+      isGrounded = true
+      isRiding = false
+      noise = 0
+    },
 
     applyImpulse(vx, vy, vz) {
       velocity.x += vx
@@ -447,11 +477,13 @@ export function createPlayerCharacter(): PlayerCharacter {
       holsterPump.visible = visible
     },
 
-    update(dt, time, input, cameraYaw, dynamicState, particles, onFootstep, mount) {
+    update(dt, time, input, cameraYaw, ground, particles, onFootstep, mount) {
       const clampedDt = Math.min(dt, 0.05)
 
       if (mount) {
         updateRiding(time, mount)
+        noise = 0
+        isOnRock = false
         return
       }
       if (isRiding) {
@@ -485,7 +517,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       }
 
       // 2. Sample local dune height & slope normal
-      sampleDuneNormal(position.x, position.z, dynamicState, _slopeNormal)
+      ground.normal(position.x, position.z, _slopeNormal)
       const slopeSteepness = 1.0 - _slopeNormal.y // 0 = flat, ~0.18 = steep slip face
 
       // Downhill tangent projection
@@ -502,7 +534,7 @@ export function createPlayerCharacter(): PlayerCharacter {
 
       let targetSpeed = 0
       if (hasInput) {
-        const baseWalk = input.sprint ? 12.6 : 7.4
+        const baseWalk = input.sprint ? SPRINT_SPEED : 7.4
         // Climbing steep slip faces slows slightly; descending accelerates smoothly
         const slopeMod = isSliding
           ? 1.42 + slopeSteepness * 2.2
@@ -531,7 +563,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       }
 
       // Gently pull player inward if standing inside an active draining funnel
-      const fn = dynamicState.funnel
+      const fn = ground.state.funnel
       if (fn.depth > 0.4 && fn.radius > 1) {
         const fdx = fn.x - position.x
         const fdz = fn.z - position.z
@@ -578,11 +610,13 @@ export function createPlayerCharacter(): PlayerCharacter {
       position.y += velocity.y * clampedDt
       position.z += velocity.z * clampedDt
 
-      const groundY = sampleDuneHeight(position.x, position.z, dynamicState)
+      const groundY = ground.height(position.x, position.z)
       if (position.y <= groundY + 0.04 && velocity.y <= 1.2) {
         if (!isGrounded && velocity.y < -5.0) {
           landingSquash = Math.min(0.28, -velocity.y * 0.022)
-          onFootstep(1.0, false)
+          onFootstep(1.0, false, isOnRock)
+          // A hard landing on sand thumps like a small pump
+          if (!isOnRock) noise = Math.min(1, noise + 0.2)
           for (let i = 0; i < 12; i++) {
             const ang = Math.random() * Math.PI * 2
             const spd = 1.5 + Math.random() * 3.0
@@ -607,6 +641,20 @@ export function createPlayerCharacter(): PlayerCharacter {
 
       landingSquash = Math.max(0, landingSquash - clampedDt * 1.8)
 
+      // Footstep noise: how much the worm can hear. Rock is silent.
+      isOnRock = ground.isRock(position.x, position.z)
+      const groundSpeed = Math.hypot(velocity.x, velocity.z)
+      let noiseTarget = 0
+      if (!isOnRock && isGrounded) {
+        if (isSliding) noiseTarget = 1
+        else if (groundSpeed > 9.5) noiseTarget = 0.95 // sprinting
+        else if (groundSpeed > 0.5) noiseTarget = 0.25 // walking
+      } else if (!isOnRock) {
+        noiseTarget = noise // airborne: holds until landing
+      }
+      const noiseRate = noiseTarget > noise ? NOISE_RISE : isOnRock ? NOISE_FALL_ROCK : NOISE_FALL
+      noise += Math.max(-noiseRate * clampedDt, Math.min(noiseRate * clampedDt, noiseTarget - noise))
+
       // 4. Smooth character yaw facing velocity direction
       const horizSpeed = Math.hypot(velocity.x, velocity.z)
       if (horizSpeed > 0.45) {
@@ -627,7 +675,7 @@ export function createPlayerCharacter(): PlayerCharacter {
         const stepHalf = Math.floor(stridePhase / Math.PI)
         if (stepHalf !== lastStepHalf) {
           lastStepHalf = stepHalf
-          onFootstep(0.35 + speedNorm * 0.55, false)
+          onFootstep(0.35 + speedNorm * 0.55, false, isOnRock)
           // Kick up small sand puff behind active foot
           const footSide = stepHalf % 2 === 0 ? 0.15 : -0.15
           const cosF = Math.cos(facingYaw)
@@ -666,7 +714,7 @@ export function createPlayerCharacter(): PlayerCharacter {
           )
         }
         if (Math.random() < clampedDt * 5.0) {
-          onFootstep(0.55, true)
+          onFootstep(0.55, true, isOnRock)
         }
       }
 

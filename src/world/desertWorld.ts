@@ -4,10 +4,11 @@ import { createSandPump, type PumpStatus } from '../entities/sandPump'
 import { createSandWorm, type WormMountPose, type WormPhase } from '../entities/sandWorm'
 import { createPlayerCharacter, type PlayerInput } from '../player/character'
 import { createThirdPersonCamera } from '../player/thirdPersonCamera'
-import { RIDE_TUNING, SUN_DIR, WORLD_COLORS } from './constants'
+import { RIDE_TUNING, SUN_DIR, WORLD_COLORS, WORM_TUNING } from './constants'
 import { createDesertMotionSystem } from './desertMotion'
 import { createDesertTerrain } from './desertTerrain'
 import { computeRelativeBearingRad, createDynamicTerrainState, sampleDuneHeight } from './duneMath'
+import { createGround, createOutpostSystem, nearestOutpost } from './outposts'
 import { createSandParticlePool } from './particleSystem'
 import { createSkyAtmosphere } from './skyAtmosphere'
 
@@ -15,9 +16,11 @@ import { createSkyAtmosphere } from './skyAtmosphere'
 export type PrimaryActionKind =
   | 'vault' // riding: let go and vault off
   | 'mount' // beside a stunned worm: hook on
+  | 'reach_grip' // worm is stunned but out of reach: E does nothing (no accidental pump)
   | 'retrieve_pump'
   | 'relocate_pump'
   | 'plant_pump'
+  | 'no_sand' // standing on rock: the pump needs open sand
   | 'locked' // pump is thumping but the worm is above ground
 
 export interface PrimaryAction {
@@ -35,6 +38,18 @@ export interface HudSnapshot {
   action: PrimaryAction
   stunRemaining: number
   rideEnergy: number
+  /** Seconds until a listening worm commits to the pump */
+  lureRemaining: number
+  /** Stunned: distance to the nearest grip and its bearing (positive = right) */
+  gripDistance: number
+  gripBearingDeg: number
+  /** 0..1 footstep noise, and the level at which the worm hears you */
+  noise: number
+  hearNoise: number
+  isOnRock: boolean
+  huntCommitted: boolean
+  /** 0..1 fade after being swallowed */
+  flash: number
   banner: string | null
   isSliding: boolean
   isPointerLocked: boolean
@@ -110,6 +125,8 @@ export function createDesertWorld(
   // WORLD SUBSYSTEMS
   // -----------------------------------------------------------------
   const dynamicState = createDynamicTerrainState()
+  const ground = createGround(dynamicState)
+  const outposts = createOutpostSystem()
   const sky = createSkyAtmosphere()
   const terrain = createDesertTerrain()
   const motion = createDesertMotionSystem()
@@ -127,8 +144,11 @@ export function createDesertWorld(
   scene.add(player.group)
   scene.add(sandPump.group)
   scene.add(sandWorm.group)
+  scene.add(outposts.group)
 
-  player.position.set(0, sampleDuneHeight(0, 0), 0)
+  // Start on the outpost at the origin, overlooking the sand
+  const startOutpost = nearestOutpost(0, 0)
+  player.position.set(startOutpost.x, startOutpost.top, startOutpost.z)
 
   // -----------------------------------------------------------------
   // GAME STATE
@@ -153,6 +173,14 @@ export function createDesertWorld(
   let rideCount = 0
   let banner: string | null = null
   let bannerTimer = 0
+  let flash = 0
+  // One-time tips, shown the first time each situation comes up
+  const tipsShown = new Set<string>()
+  const tip = (id: string, text: string, seconds = 5) => {
+    if (tipsShown.has(id)) return
+    tipsShown.add(id)
+    showBanner(text, seconds)
+  }
 
   const showBanner = (text: string, seconds = 3.5) => {
     banner = text
@@ -179,6 +207,8 @@ export function createDesertWorld(
     const tele = sandWorm.telemetry
     if (tele.phase === 'ridden') return { kind: 'vault', label: 'Vault off', key: 'SPACE' }
     if (tele.canMount) return { kind: 'mount', label: 'Hook on', key: 'E' }
+    // Mashing E on the way to a stunned worm must not plant a pump
+    if (tele.phase === 'stunned') return { kind: 'reach_grip', label: 'Sprint to a glowing grip', key: '' }
     if (sandPump.status === 'active') {
       if (tele.isAboveGround) return { kind: 'locked', label: 'Pump thumping', key: '' }
       const dist = Math.round(player.position.distanceTo(sandPump.position))
@@ -186,6 +216,9 @@ export function createDesertWorld(
         ? { kind: 'retrieve_pump', label: `Retrieve pump (${dist}m)`, key: 'E' }
         : { kind: 'relocate_pump', label: `Move pump here (${dist}m)`, key: 'E' }
     }
+    const fx = player.position.x + Math.sin(player.facingYaw) * PUMP_PLANT_OFFSET
+    const fz = player.position.z + Math.cos(player.facingYaw) * PUMP_PLANT_OFFSET
+    if (player.isOnRock || ground.isRock(fx, fz)) return { kind: 'no_sand', label: 'Step onto sand to plant the pump', key: '' }
     if (sandPump.status === 'buried') return { kind: 'plant_pump', label: 'Pump buried · Plant new', key: 'E' }
     return { kind: 'plant_pump', label: 'Plant sand pump', key: 'E' }
   }
@@ -239,7 +272,10 @@ export function createDesertWorld(
       case 'relocate_pump':
       case 'plant_pump':
         plantPumpInFront()
+        tip('pump', "It's listening — about 12 seconds. Get clear and watch where it rises.", 5)
         break
+      case 'no_sand':
+      case 'reach_grip':
       case 'locked':
         break
     }
@@ -397,6 +433,7 @@ export function createDesertWorld(
   const _sunUp = new THREE.Vector3()
   const _worldUp = new THREE.Vector3(0, 1, 0)
   const _focusPoint = new THREE.Vector3()
+  const _respawn = new THREE.Vector3()
   const _mountPose: WormMountPose = {
     position: new THREE.Vector3(),
     forward: new THREE.Vector3(0, 0, 1),
@@ -428,7 +465,16 @@ export function createDesertWorld(
     },
     onStunned: () => {
       focusWormPulse = 1.2
-      showBanner("It's stunned — climb its flank before it dives", 4.5)
+      showBanner('Stunned! Sprint to a glowing grip on its side and press E. It can’t hunt you now. Avoid the head.', 6)
+    },
+    onSwallowPlayer: () => {
+      flash = 1
+      camController.addTrauma(1.0)
+      sound.playBreachSlam(0)
+      const o = nearestOutpost(player.position.x, player.position.z)
+      _respawn.set(o.x, o.top, o.z)
+      player.respawnAt(_respawn)
+      showBanner('Swallowed. You woke up at the nearest outpost. Walk, don’t run, on open sand.', 6)
     },
     onMawThrow: (dirX: number, dirZ: number) => {
       player.applyImpulse(dirX * 26, 13, dirZ * 26)
@@ -454,6 +500,7 @@ export function createDesertWorld(
       bannerTimer -= dt
       if (bannerTimer <= 0) banner = null
     }
+    flash = Math.max(0, flash - dt * 0.6)
 
     // 1. Worm first, so a rider is placed on this frame's body without lag
     sandWorm.update(dt, elapsed, {
@@ -461,6 +508,9 @@ export function createDesertWorld(
       pumpPos: sandPump.status === 'active' ? sandPump.position : null,
       steer: (input.right ? 1 : 0) - (input.left ? 1 : 0),
       throttle: input.forward ? 1 : input.backward ? -1 : 0,
+      playerNoise: player.noise,
+      playerOnRock: player.isOnRock,
+      nearestOutpost,
       dynamicState,
       particles,
       callbacks: wormCallbacks,
@@ -469,15 +519,25 @@ export function createDesertWorld(
     const riding = tele.phase === 'ridden'
     if (riding) sandWorm.getMountPose(_mountPose)
 
+    // First-time tips
+    if (experienceStarted) {
+      if (!player.isOnRock && !riding) {
+        tip('sand', 'Sand walk: on sand, walk — don’t sprint. Running, sliding and hard landings are loud. Watch the Footsteps meter.', 7)
+      }
+      if (tele.phase === 'hunting') {
+        tip('hunted', 'It heard you! Stop running, or get to rock. If a funnel opens under you, sprint out of it.', 6)
+      }
+    }
+
     // 2. Player
     player.update(
       dt,
       elapsed,
       input,
       camController.yaw,
-      dynamicState,
+      ground,
       particles,
-      (intensity, isSlide) => sound.playFootstep(intensity, isSlide),
+      (intensity, isSlide, isRock) => sound.playFootstep(intensity, isSlide, isRock),
       riding ? _mountPose : null
     )
 
@@ -495,7 +555,8 @@ export function createDesertWorld(
       camController.addLookDelta(dt * 12.0, 0)
     } else if (!riding && (focusWormHeld || focusWormPulse > 0)) {
       focusWormPulse = Math.max(0, focusWormPulse - dt)
-      _focusPoint.copy(tele.headPos)
+      // When stunned, look at the nearest grip rather than the head
+      _focusPoint.copy(tele.phase === 'stunned' && tele.gripDistance < Infinity ? tele.gripPos : tele.headPos)
       if (!tele.isAboveGround) {
         _focusPoint.y = sampleDuneHeight(_focusPoint.x, _focusPoint.z, dynamicState) + 6
       }
@@ -509,7 +570,7 @@ export function createDesertWorld(
       player.position,
       player.speed,
       tele.breachDrama,
-      dynamicState,
+      ground,
       riding ? _mountPose.forward : null
     )
 
@@ -536,7 +597,8 @@ export function createDesertWorld(
     // Breach dust dims the sun
     sunLight.intensity = 3.4 * (1.0 - tele.dustOcclude * 0.48)
 
-    // 6. Terrain, sky, ambient motion, particles
+    // 6. Terrain, outposts, sky, ambient motion, particles
+    outposts.update(player.position, elapsed)
     sky.update(camera.position, elapsed, tele.dustOcclude)
     terrain.update(player.position, elapsed, dynamicState, tele.dustOcclude)
     motion.update(camera.position, player.position, elapsed, dt, dynamicState, tele.dustOcclude)
@@ -556,6 +618,16 @@ export function createDesertWorld(
         tele.headPos.z - player.position.z,
         camController.yaw
       )
+      let gripBearingDeg = 0
+      if (tele.phase === 'stunned') {
+        gripBearingDeg = Math.round(
+          (computeRelativeBearingRad(
+            tele.gripPos.x - player.position.x,
+            tele.gripPos.z - player.position.z,
+            camController.yaw
+          ) * 180) / Math.PI
+        )
+      }
       onHudUpdate({
         wormPhase: tele.phase,
         wormDistance: Math.round(tele.distanceToPlayer),
@@ -565,6 +637,14 @@ export function createDesertWorld(
         action: resolvePrimaryAction(),
         stunRemaining: tele.stunRemaining,
         rideEnergy: tele.rideEnergy,
+        lureRemaining: tele.lureRemaining,
+        gripDistance: Number.isFinite(tele.gripDistance) ? Math.round(tele.gripDistance) : -1,
+        gripBearingDeg,
+        noise: player.noise,
+        hearNoise: WORM_TUNING.hearNoise,
+        isOnRock: player.isOnRock,
+        huntCommitted: tele.huntCommitted,
+        flash,
         banner,
         isSliding: player.isSliding,
         isPointerLocked,
@@ -581,6 +661,7 @@ export function createDesertWorld(
     startExperience() {
       experienceStarted = true
       sound.unlock()
+      tip('start', 'You’re on rock — the worm can’t hear or reach you here. Step onto the sand when you’re ready.', 6)
     },
     performPrimaryAction,
     toggleMute() {
@@ -613,6 +694,7 @@ export function createDesertWorld(
       window.removeEventListener('resize', onResize)
       sky.dispose()
       terrain.dispose()
+      outposts.dispose()
       motion.dispose()
       particles.dispose()
       player.dispose()

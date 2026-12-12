@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import { type DynamicTerrainState, sampleDuneHeight } from '../world/duneMath'
+import { sampleDuneHeight } from '../world/duneMath'
+import type { Ground } from '../world/outposts'
 
 export interface ThirdPersonCameraController {
   yaw: number
@@ -17,7 +18,7 @@ export interface ThirdPersonCameraController {
     playerPos: THREE.Vector3,
     playerSpeed: number,
     breachDrama: number,
-    dynamicState: DynamicTerrainState,
+    ground: Ground,
     /** Worm heading while riding; the camera pulls back and swings in behind it */
     rideForward: THREE.Vector3 | null
   ) => void
@@ -92,7 +93,7 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
       pitch += (desiredPitch - pitch) * k
     },
 
-    update(dt, time, camera, playerPos, playerSpeed, breachDrama, dynamicState, rideForward) {
+    update(dt, time, camera, playerPos, playerSpeed, breachDrama, ground, rideForward) {
       const clampedDt = Math.min(dt, 0.05)
 
       // Riding: ease in behind the worm so steering stays readable. Mouse look still
@@ -144,11 +145,7 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
       )
 
       // Prevent camera from clipping below the undulating dune sand
-      const camGroundY = sampleDuneHeight(
-        desiredCamPos.x,
-        desiredCamPos.z,
-        dynamicState
-      )
+      const camGroundY = ground.height(desiredCamPos.x, desiredCamPos.z)
       const minCamY = camGroundY + 1.05
       if (desiredCamPos.y < minCamY) {
         desiredCamPos.y = minCamY
@@ -161,11 +158,7 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
         const camFollow = 1.0 - Math.exp(-13.5 * clampedDt)
         smoothedCamPos.lerp(desiredCamPos, camFollow)
         // Re-clamp after lerp so fast downhill drops never poke through crests
-        const postGroundY = sampleDuneHeight(
-          smoothedCamPos.x,
-          smoothedCamPos.z,
-          dynamicState
-        )
+        const postGroundY = ground.height(smoothedCamPos.x, smoothedCamPos.z)
         if (smoothedCamPos.y < postGroundY + 0.85) {
           smoothedCamPos.y = postGroundY + 0.85
         }
