@@ -1,0 +1,45 @@
+<!doctype html><html><body style="margin:0;background:#c9a774">
+<script type="module">
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
+import { bakePart } from '/src/assets/models.ts'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+const q = new URLSearchParams(location.search)
+const r = new THREE.WebGLRenderer({ antialias: true }); r.setSize(innerWidth, innerHeight)
+r.toneMapping = THREE.ACESFilmicToneMapping; r.shadowMap.enabled = true
+document.body.appendChild(r.domElement)
+const s = new THREE.Scene(); s.background = new THREE.Color('#e9b77d')
+s.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture
+s.environmentIntensity = 0.5
+const sun = new THREE.DirectionalLight('#fff0d2', 3.2); sun.position.set(30, 50, 20); s.add(sun)
+s.add(new THREE.HemisphereLight('#8cb6df', '#d9934c', 0.9))
+const cam = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 2000)
+const gl = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+const file = q.get('file') || 'worm'
+gl.load(`/sandworm/models/${file}.glb`, (g) => {
+  const view = q.get('view') || 'head'
+  const get = (n) => { const p = bakePart(g.scene.getObjectByName(n)); return new THREE.Mesh(p.geometry, p.material) }
+  if (file === 'worm') {
+    const S = 4.35, HR = 11.448
+    if (view === 'head') {
+      for (const n of ['WormCowl', 'WormGullet', 'WormGum']) s.add(get(n).clone())
+      for (let p = 0; p < 10; p++) { const a = p / 10 * Math.PI * 2; const piv = new THREE.Group(); piv.position.set(Math.cos(a) * HR * 0.98, Math.sin(a) * HR * 0.98, S * 0.92); piv.rotation.z = a; piv.rotation.y = -0.35; piv.add(get('WormPetal').clone()); s.add(piv) }
+      const rings = [[32, .96, 1.02, 1.08, .48], [28, .78, .58, .92, .68], [22, .58, .12, .74, .85]]
+      for (const [c, rs, zo, ts, ti] of rings) for (let k = 0; k < c; k++) { const a = k / c * Math.PI * 2 + zo * S * 0.3; const pv = new THREE.Group(); pv.position.set(Math.cos(a) * HR * rs, Math.sin(a) * HR * rs, zo * S); pv.rotation.z = a + Math.PI / 2; pv.rotation.x = ti; const t = get('WormTooth').clone(); t.scale.setScalar(ts); pv.add(t); s.add(pv) }
+      for (let i = 1; i < 6; i++) { const seg = get('WormSegment').clone(); const rr = 10.6 * (1.03 - i * 0.004); seg.scale.set(rr, rr, S); seg.position.z = -i * S; seg.rotation.z = (i % 2) * 0.3; s.add(seg); const j = get('WormJoint').clone(); j.scale.copy(seg.scale); j.position.copy(seg.position); s.add(j) }
+      cam.position.set(q.has('front') ? 6 : 34, q.has('front') ? 4 : 10, q.has('front') ? 48 : 30); cam.lookAt(0, 0, q.has('front') ? 0 : -6)
+    } else {
+      for (let i = 0; i < 8; i++) { const rr = 3.2 + i * 0.12; for (const n of ['WormSegment', 'WormJoint']) { const seg = get(n).clone(); seg.scale.set(rr, rr, S); seg.position.z = i * S; seg.rotation.z = (i % 2) * 0.3; s.add(seg) } }
+      const t = get('WormTail').clone(); t.scale.set(3.2, 3.2, S); s.add(t)
+      cam.position.set(q.has('close') ? 9 : 22, q.has('close') ? 5 : 8, q.has('close') ? 6 : -14); cam.lookAt(0, 0, q.has('close') ? 12 : 4)
+    }
+  } else {
+    s.add(g.scene)
+    const names = []; g.scene.traverse((o) => { if (o.isMesh) { const b = new THREE.Box3().setFromObject(o); names.push(o.name + ' ' + (o.isSkinnedMesh ? 'S' : '') + ' y ' + b.min.y.toFixed(2) + '..' + b.max.y.toFixed(2)) } })
+    console.log(names.join('\n'))
+    const back = q.has('back'); cam.position.set(back ? -1.4 : 1.5, 1.5, back ? -2.2 : 2.3); cam.lookAt(0, 1.0, 0)
+  }
+  r.render(s, cam); document.title = 'ready'
+})
+</script></body></html>

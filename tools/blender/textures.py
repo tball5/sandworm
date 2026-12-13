@@ -1,0 +1,93 @@
+"""Tileable detail normal maps (numpy), shared by the worm and the rider.
+
+Small (512 / 256 px) and seamless, so they repeat across big surfaces without
+costing much download.
+"""
+import os
+
+import numpy as np
+from PIL import Image
+
+from common import BUILD_DIR
+
+
+def _fbm(size, beta, rng):
+    """Periodic fractal noise via FFT filtering (wraps seamlessly)."""
+    white = rng.standard_normal((size, size))
+    f = np.fft.fftfreq(size)
+    fx, fy = np.meshgrid(f, f)
+    k = np.sqrt(fx * fx + fy * fy)
+    k[0, 0] = 1.0
+    spec = np.fft.fft2(white) / (k ** beta)
+    spec[0, 0] = 0
+    out = np.real(np.fft.ifft2(spec))
+    return (out - out.mean()) / (out.std() + 1e-9)
+
+
+def _voronoi(size, count, rng, stretch=(1.0, 1.0)):
+    """Periodic F1/F2 cell distances."""
+    pts = rng.random((count, 2))
+    ys, xs = np.mgrid[0:size, 0:size] / size
+    f1 = np.full((size, size), 9.0)
+    f2 = np.full((size, size), 9.0)
+    for px, py in pts:
+        dx = np.abs(xs - px)
+        dy = np.abs(ys - py)
+        dx = np.minimum(dx, 1 - dx) * stretch[0]
+        dy = np.minimum(dy, 1 - dy) * stretch[1]
+        d = np.sqrt(dx * dx + dy * dy)
+        f2 = np.where(d < f1, f1, np.minimum(f2, d))
+        f1 = np.minimum(f1, d)
+    return f1, f2
+
+
+def _to_normal(height, strength):
+    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5
+    dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * 0.5
+    # OpenGL / glTF convention: +Y up in texture space (image rows go down)
+    n = np.stack([-dx * strength, dy * strength, np.ones_like(height)], axis=-1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    return ((n * 0.5 + 0.5) * 255).astype(np.uint8)
+
+
+def chitin_normal(path, size=512, seed=3):
+    """Crusty armour: cracked plates, pitting and growth striations."""
+    rng = np.random.default_rng(seed)
+    f1, f2 = _voronoi(size, 46, rng, stretch=(1.0, 1.6))
+    cracks = np.clip((f2 - f1) * 30.0, 0, 1)  # 0 at crack lines
+    plates = np.sqrt(cracks)
+    big = _fbm(size, 1.6, rng)
+    fine = _fbm(size, 0.9, rng)
+    ys = np.mgrid[0:size, 0:size][0] / size
+    striation = np.sin(ys * np.pi * 2 * 24 + big * 1.4) * 0.5 + 0.5
+    pits = np.clip(_fbm(size, 0.5, rng) - 1.7, 0, None)
+    height = plates * 1.0 + big * 0.35 + fine * 0.12 + striation * 0.18 - pits * 0.8
+    Image.fromarray(_to_normal(height, 3.2)).save(path)
+
+
+def cloth_normal(path, size=256, seed=7):
+    """Coarse woven linen with soft creases."""
+    rng = np.random.default_rng(seed)
+    ys, xs = np.mgrid[0:size, 0:size] / size
+    threads = 48
+    warp = np.sin(xs * np.pi * 2 * threads) * 0.5 + 0.5
+    weft = np.sin(ys * np.pi * 2 * threads) * 0.5 + 0.5
+    checker = (np.floor(xs * threads) + np.floor(ys * threads)) % 2
+    weave = np.where(checker > 0, warp, weft)
+    creases = _fbm(size, 1.8, rng)
+    slub = _fbm(size, 0.7, rng)
+    height = weave * 0.55 + creases * 0.5 + slub * 0.08
+    Image.fromarray(_to_normal(height, 2.4)).save(path)
+
+
+def build_all():
+    os.makedirs(BUILD_DIR, exist_ok=True)
+    chitin = os.path.join(BUILD_DIR, 'chitin_n.png')
+    cloth = os.path.join(BUILD_DIR, 'cloth_n.png')
+    chitin_normal(chitin)
+    cloth_normal(cloth)
+    return chitin, cloth
+
+
+if __name__ == '__main__':
+    print(build_all())
