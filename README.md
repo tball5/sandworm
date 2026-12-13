@@ -28,7 +28,7 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
   ridgelines, slip faces, wind ripples, grain sparkle, horizon self-shadowing and trough bounce light.
 - **Ambient desert motion**: sand ribbons peeling off real dune crests, drifting valley dust and
   airborne grit near the lens.
-- **Rock outposts**: flat-topped mesas with a flag, one per ~520 m grid cell, placed
+- **Rock outposts**: flat-topped mesas with a flag, one per ~820 m grid cell, placed
   deterministically across the endless desert. Safe ground, respawn points, landmarks.
 - **Third-person explorer**: grounded movement, slip-face sand gliding, jumping, cloth-simulated
   cloak and scarf, orbit camera with terrain collision and seismic camera shake.

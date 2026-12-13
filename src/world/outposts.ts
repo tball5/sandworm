@@ -20,7 +20,7 @@ export interface Outpost {
   seed: number
 }
 
-export const OUTPOST_CELL = 520
+export const OUTPOST_CELL = 820
 
 const cache = new Map<string, Outpost>()
 
@@ -138,6 +138,169 @@ export function createGround(state: DynamicTerrainState): Ground {
 }
 
 // -----------------------------------------------------------------
+// ROCK GEOMETRY: a closed, outward-facing mesa with strata colours
+// -----------------------------------------------------------------
+function seeded(seed: number): () => number {
+  let a = Math.floor(seed * 4294967296) >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Smooth 3D value noise, roughly -1..1 */
+function noise3(x: number, y: number, z: number): number {
+  const xi = Math.floor(x)
+  const yi = Math.floor(y)
+  const zi = Math.floor(z)
+  const fx = x - xi
+  const fy = y - yi
+  const fz = z - zi
+  const ux = fx * fx * (3 - 2 * fx)
+  const uy = fy * fy * (3 - 2 * fy)
+  const uz = fz * fz * (3 - 2 * fz)
+  const h = (i: number, j: number, k: number) => hash(xi + i + (zi + k) * 7919, yi + j, 11) * 2 - 1
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+  return lerp(
+    lerp(lerp(h(0, 0, 0), h(1, 0, 0), ux), lerp(h(0, 1, 0), h(1, 1, 0), ux), uy),
+    lerp(lerp(h(0, 0, 1), h(1, 0, 1), ux), lerp(h(0, 1, 1), h(1, 1, 1), ux), uy),
+    uz,
+  )
+}
+
+const STRATA = [new THREE.Color('#8a4a2c'), new THREE.Color('#a05a35'), new THREE.Color('#b26d41'), new THREE.Color('#c28451')]
+const DUST = new THREE.Color('#c9a06e')
+const SAND = new THREE.Color('#d9b27c')
+const _c = new THREE.Color()
+
+/** Rock colour at a world position: banded strata, dusty on flat tops, sandy near the dunes. */
+function rockColor(wx: number, wy: number, wz: number, upness: number, aboveSand: number, out: THREE.Color): THREE.Color {
+  const band = wy * 0.7 + noise3(wx * 0.06, wy * 0.1, wz * 0.06) * 1.4
+  const f = ((band % STRATA.length) + STRATA.length) % STRATA.length
+  const i = Math.floor(f)
+  out.copy(STRATA[i]).lerp(STRATA[(i + 1) % STRATA.length], f - i)
+  // Fine grain so faces don't look painted
+  const grain = 1 + noise3(wx * 0.9, wy * 0.9, wz * 0.9) * 0.1 + noise3(wx * 0.25, wy * 0.25, wz * 0.25) * 0.08
+  out.multiplyScalar(grain)
+  // Wind-blown dust collects on flat ground, patchily
+  const patch = Math.max(0, noise3(wx * 0.12, 3.1, wz * 0.12) * 1.4 + 0.05)
+  const dust = Math.max(0, upness - 0.85) * 6.6 * patch
+  out.lerp(DUST, Math.min(0.6, dust))
+  // Dark weathering patches (desert varnish)
+  const varnish = noise3(wx * 0.3, 7.7, wz * 0.3) + noise3(wx * 0.9, wy * 0.5, wz * 0.9) * 0.35
+  if (varnish > 0.25) out.multiplyScalar(1 - Math.min(0.3, (varnish - 0.25) * 0.7))
+  // Blend into the sand where the rock meets the dunes
+  if (aboveSand < 1.2) out.lerp(SAND, (1 - Math.max(0, aboveSand) / 1.2) * 0.7)
+  return out
+}
+
+function paint(geo: THREE.BufferGeometry, originY: number, ox: number, oz: number, sandAt: (x: number, z: number) => number) {
+  const flat = geo.index ? geo.toNonIndexed() : geo
+  flat.computeVertexNormals()
+  const pos = flat.getAttribute('position') as THREE.BufferAttribute
+  const nor = flat.getAttribute('normal') as THREE.BufferAttribute
+  const colors = new Float32Array(pos.count * 3)
+  for (let i = 0; i < pos.count; i++) {
+    // Colour per vertex: smooth strata across the faceted (flat-shaded) faces
+    const wx = pos.getX(i) + ox
+    const wy = pos.getY(i) + originY
+    const wz = pos.getZ(i) + oz
+    rockColor(wx, wy, wz, nor.getY(i), wy - sandAt(wx, wz), _c).toArray(colors, i * 3)
+  }
+  flat.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  if (flat.getAttribute('uv')) flat.deleteAttribute('uv')
+  if (flat !== geo) geo.dispose()
+  return flat
+}
+
+const MESA_SEGMENTS = 72
+
+/**
+ * The walkable mesa: a flat top and a sloped rim down into the sand, matching
+ * rockHeightAt(), with a jagged edge and a skirt that runs under the dunes.
+ */
+function buildMesa(o: Outpost): THREE.BufferGeometry {
+  const top = [0.08, 0.17, 0.27, 0.37, 0.47, 0.57, 0.67, 0.76, 0.84, 0.91, 0.96, 1]
+  const slope = [0.12, 0.26, 0.42, 0.58, 0.74, 0.88, 1]
+  const positions: number[] = [0, 0.04, 0]
+  const ringCount = top.length + slope.length + 1
+  const sand = (lx: number, lz: number) => sampleBaseDuneHeight(o.x + lx, o.z + lz) - o.top
+  for (let ring = 0; ring < ringCount; ring++) {
+    for (let j = 0; j < MESA_SEGMENTS; j++) {
+      const ang = (j / MESA_SEGMENTS) * Math.PI * 2
+      const ca = Math.cos(ang)
+      const sa = Math.sin(ang)
+      // Jagged outline, stronger toward the edge
+      const edge = ring >= top.length - 2 ? 1 : 0.25
+      const jag = 1 + (noise3(ca * 2.2 + o.seed * 40, sa * 2.2, ring * 0.35) * 0.06 + noise3(ca * 7, sa * 7 + o.seed * 9, 1.7) * 0.025) * edge
+      let r: number
+      let y: number
+      if (ring < top.length) {
+        r = o.radius * top[ring]
+        // Low relief so the top reads as rock, not a flat disc
+        const lx = ca * r
+        const lz = sa * r
+        y = noise3(lx * 0.22 + o.seed * 30, 0.5, lz * 0.22) * 0.1 + noise3(lx * 0.7, 2.5, lz * 0.7) * 0.05 + 0.02
+      } else if (ring < top.length + slope.length) {
+        const t = slope[ring - top.length]
+        r = o.radius + o.rampWidth * t
+        const base = sand(ca * r, sa * r)
+        y = base * t
+        // Ledges: rock steps down in shallow strata, plus rough lumps
+        y += Math.sin(t * Math.PI) * (noise3(ca * 3 + o.seed, t * 4, sa * 3) * 0.35 - 0.08)
+        y -= ((y * 1.3) % 1 + 1) % 1 * 0.18
+      } else {
+        r = o.radius + o.rampWidth + 1.8
+        y = sand(ca * r, sa * r) - 3
+      }
+      r *= jag
+      positions.push(ca * r, y, sa * r)
+    }
+  }
+  const index: number[] = []
+  const v = (ring: number, j: number) => 1 + ring * MESA_SEGMENTS + (j % MESA_SEGMENTS)
+  for (let j = 0; j < MESA_SEGMENTS; j++) index.push(0, v(0, j + 1), v(0, j))
+  for (let ring = 0; ring < ringCount - 1; ring++) {
+    for (let j = 0; j < MESA_SEGMENTS; j++) {
+      const a = v(ring, j)
+      const b = v(ring, j + 1)
+      const c = v(ring + 1, j)
+      const d = v(ring + 1, j + 1)
+      index.push(a, b, d, a, d, c)
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setIndex(index)
+  return paint(geo, o.top, o.x, o.z, (x, z) => sampleBaseDuneHeight(x, z))
+}
+
+/** A lumpy, faceted boulder (closed, outward-facing), in mesa-local coordinates. */
+function buildBoulder(
+  x: number, y: number, z: number, size: number, rand: () => number, originY: number, squash = 0.7,
+): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(1, 1)
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute
+  const sx = size * (0.85 + rand() * 0.4)
+  const sz = size * (0.85 + rand() * 0.4)
+  const sy = size * squash * (0.8 + rand() * 0.4)
+  const off = rand() * 100
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i)
+    const py = pos.getY(i)
+    const pz = pos.getZ(i)
+    const n = 1 + noise3(px * 1.6 + off, py * 1.6, pz * 1.6) * 0.22
+    pos.setXYZ(i, px * sx * n, py * sy * n, pz * sz * n)
+  }
+  geo.rotateY(rand() * Math.PI * 2)
+  geo.translate(x, y, z)
+  // Boulders are painted in world space, with the sand line from their own spot
+  return paint(geo, originY, 0, 0, () => -Infinity)
+}
+
+// -----------------------------------------------------------------
 // VISUALS: one rock mesh + one flag per nearby outpost, built lazily
 // -----------------------------------------------------------------
 export interface OutpostSystem {
@@ -146,11 +309,11 @@ export interface OutpostSystem {
   dispose: () => void
 }
 
-const VISIBLE_RANGE = 1400
+const VISIBLE_RANGE = 1200
 
 export function createOutpostSystem(): OutpostSystem {
   const group = new THREE.Group()
-  const rockMat = new THREE.MeshStandardMaterial({ color: '#8d5f3d', roughness: 0.96, metalness: 0.02, flatShading: true })
+  const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0, flatShading: true })
   const poleMat = new THREE.MeshStandardMaterial({ color: '#3a2a1e', roughness: 0.8 })
   const flagMat = new THREE.MeshStandardMaterial({ color: '#b2442a', roughness: 0.9, side: THREE.DoubleSide })
   const poleGeo = new THREE.CylinderGeometry(0.12, 0.16, 12, 6)
@@ -168,46 +331,36 @@ export function createOutpostSystem(): OutpostSystem {
   const near: Outpost[] = []
 
   const buildRock = (o: Outpost): THREE.BufferGeometry => {
-    const bottom = sampleBaseDuneHeight(o.x + o.radius + o.rampWidth, o.z) - o.top
-    const profile = [
-      new THREE.Vector2(0.01, 0),
-      new THREE.Vector2(o.radius * 0.7, 0.15),
-      new THREE.Vector2(o.radius, -0.2),
-      new THREE.Vector2(o.radius + o.rampWidth * 0.5, (bottom - 1) * 0.5),
-      new THREE.Vector2(o.radius + o.rampWidth, bottom - 1.5),
-      new THREE.Vector2(o.radius + o.rampWidth + 2, bottom - 8),
-    ]
-    const mesa = new THREE.LatheGeometry(profile, 20).toNonIndexed()
-    // Jagged rock: push the rim in and out a little, deterministically
-    const pos = mesa.getAttribute('position') as THREE.BufferAttribute
-    for (let i = 0; i < pos.count; i++) {
-      const px = pos.getX(i)
-      const pz = pos.getZ(i)
-      const r = Math.hypot(px, pz)
-      if (r < o.radius * 0.5) continue
-      const ang = Math.atan2(pz, px)
-      const jag = 1 + Math.sin(ang * 5 + o.seed * 20) * 0.05 + Math.sin(ang * 11 + o.seed * 7) * 0.03
-      pos.setX(i, px * jag)
-      pos.setZ(i, pz * jag)
+    const parts: THREE.BufferGeometry[] = [buildMesa(o)]
+    const rand = seeded(o.seed)
+    // Broken-off boulders around the foot, half sunk in the sand
+    const footR = o.radius + o.rampWidth
+    for (let k = 0; k < 9; k++) {
+      const ang = rand() * Math.PI * 2
+      const r = footR + (rand() - 0.35) * 6
+      const size = 1.2 + rand() * 2.4
+      const wx = o.x + Math.cos(ang) * r
+      const wz = o.z + Math.sin(ang) * r
+      const y = sampleBaseDuneHeight(wx, wz) - o.top - size * 0.35
+      parts.push(buildBoulder(Math.cos(ang) * r, y, Math.sin(ang) * r, size, rand, o.top))
     }
-    const parts: THREE.BufferGeometry[] = [mesa]
-    // Boulders around the foot and a small cairn on top
-    for (let k = 0; k < 6; k++) {
-      const ang = o.seed * 10 + k * 1.13
-      const r = o.radius + o.rampWidth * (0.6 + ((k * 37) % 5) * 0.08)
-      const b = new THREE.DodecahedronGeometry(1.4 + ((k * 13) % 4) * 0.6, 0).toNonIndexed()
-      b.translate(Math.cos(ang) * r, bottom * (0.55 + ((k * 7) % 3) * 0.1), Math.sin(ang) * r)
-      parts.push(b)
+    // A few loose stones on the top, kept to the edges
+    for (let k = 0; k < 7; k++) {
+      const ang = rand() * Math.PI * 2
+      const r = o.radius * (0.7 + rand() * 0.25)
+      parts.push(buildBoulder(Math.cos(ang) * r, 0.05, Math.sin(ang) * r, 0.25 + rand() * 0.45, rand, o.top))
     }
-    for (let k = 0; k < 3; k++) {
-      const c = new THREE.DodecahedronGeometry(0.9 - k * 0.22, 0).toNonIndexed()
-      c.translate(-o.radius * 0.55, 0.6 + k * 1.0, o.radius * 0.45)
-      parts.push(c)
+    // Low slabs set into the top, breaking up the surface
+    for (let k = 0; k < 10; k++) {
+      const ang = rand() * Math.PI * 2
+      const r = o.radius * (0.3 + rand() * 0.6)
+      parts.push(buildBoulder(Math.cos(ang) * r, -0.06, Math.sin(ang) * r, 1.1 + rand() * 1.6, rand, o.top, 0.12))
     }
-    const merged = mergeGeometries(parts.map((g) => {
-      g.deleteAttribute('uv')
-      return g
-    }))
+    // Cairn: flat stacked stones
+    for (let k = 0; k < 4; k++) {
+      parts.push(buildBoulder(-o.radius * 0.55, 0.25 + k * 0.62, o.radius * 0.45, 0.95 - k * 0.18, rand, o.top, 0.55))
+    }
+    const merged = mergeGeometries(parts)
     for (const p of parts) p.dispose()
     merged.computeVertexNormals()
     return merged
