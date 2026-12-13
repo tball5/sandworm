@@ -449,6 +449,10 @@ export function createSandWorm(): SandWorm {
       Math.sin(ang) * headRadius * 0.98,
       SEGMENT_SPACING * 0.92
     )
+    // Apply z (spin around the ring) first, then y in the petal's own frame,
+    // so rotation.y opens every petal radially outward instead of all of
+    // them tilting the same way (which folded half of them across the teeth).
+    pivot.rotation.order = 'ZYX'
     pivot.rotation.z = ang
 
     const petalMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(
@@ -871,7 +875,7 @@ export function createSandWorm(): SandWorm {
 
   const setMawOpen = (flare: number, time: number, jitter = 0.04) => {
     for (let p = 0; p < jawPetals.length; p++) {
-      jawPetals[p].rotation.y = -flare + Math.sin(time * 5 + p) * jitter
+      jawPetals[p].rotation.y = flare + 0.1 + Math.sin(time * 5 + p) * jitter
     }
     for (let r = 0; r < toothRings.length; r++) {
       const sc = 1.0 + flare * 0.14

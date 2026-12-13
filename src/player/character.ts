@@ -49,7 +49,8 @@ export interface PlayerCharacter {
     cameraYaw: number,
     ground: Ground,
     particles: SandParticlePool,
-    onFootstep: (intensity: number, isSlide: boolean, isRock: boolean) => void,
+    /** footX/footZ: where a foot came down (for footprints); absent for slides */
+    onFootstep: (intensity: number, isSlide: boolean, isRock: boolean, footX?: number, footZ?: number) => void,
     mount: WormMountPose | null
   ) => void
   /** Swap the built-in shapes for the Blender-built, skinned rider once loaded. */
@@ -720,7 +721,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       if (position.y <= groundY + 0.04 && velocity.y <= 1.2) {
         if (!isGrounded && velocity.y < -5.0) {
           landingSquash = Math.min(0.28, -velocity.y * 0.022)
-          onFootstep(1.0, false, isOnRock)
+          onFootstep(1.0, false, isOnRock, position.x, position.z)
           // A hard landing on sand thumps like a small pump
           if (!isOnRock) noise = Math.min(1, noise + 0.2)
           for (let i = 0; i < 12; i++) {
@@ -781,11 +782,17 @@ export function createPlayerCharacter(): PlayerCharacter {
         const stepHalf = Math.floor(stridePhase / Math.PI)
         if (stepHalf !== lastStepHalf) {
           lastStepHalf = stepHalf
-          onFootstep(0.35 + speedNorm * 0.55, false, isOnRock)
           // Kick up small sand puff behind active foot
           const footSide = stepHalf % 2 === 0 ? 0.15 : -0.15
           const cosF = Math.cos(facingYaw)
           const sinF = Math.sin(facingYaw)
+          onFootstep(
+            0.35 + speedNorm * 0.55,
+            false,
+            isOnRock,
+            position.x + cosF * footSide * 0.8,
+            position.z - sinF * footSide * 0.8
+          )
           const fx = position.x + cosF * footSide - sinF * 0.15
           const fz = position.z - sinF * footSide - cosF * 0.15
           for (let k = 0; k < 5; k++) {

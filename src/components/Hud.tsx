@@ -346,7 +346,7 @@ export function Hud({
               <span className="font-mono text-[#ffe0ad]">A D / W / S</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#d6be9c]/75">Vault off the worm</span>
+              <span className="text-[#d6be9c]/75">Jump off the side (hold A for left)</span>
               <span className="font-mono text-[#ffe0ad]">SPACE</span>
             </div>
             <div className="flex justify-between">
@@ -422,7 +422,7 @@ export function Hud({
         )}
         {isRiding && rideLow && (
           <div className="animate-pulse rounded-full border border-[#ff6a3d]/55 bg-[#2a0f07]/70 px-5 py-1.5 text-[11px] font-semibold tracking-[0.24em] text-[#ffc2a3] uppercase backdrop-blur-md">
-            It's going under — vault [Space]
+            It's going under — jump off [Space]
           </div>
         )}
         {hud.banner && !canHook && (

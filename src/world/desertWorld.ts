@@ -7,6 +7,7 @@ import { createThirdPersonCamera } from '../player/thirdPersonCamera'
 import { loadModels } from '../assets/models'
 import { RIDE_TUNING, SUN_DIR, WORLD_COLORS, WORM_TUNING } from './constants'
 import { createDesertEnvironment } from './environmentMap'
+import { createFootprints } from './footprints'
 import { createDesertMotionSystem } from './desertMotion'
 import { createDesertTerrain } from './desertTerrain'
 import { computeRelativeBearingRad, createDynamicTerrainState, sampleDuneHeight } from './duneMath'
@@ -141,6 +142,11 @@ export function createDesertWorld(
   const camController = createThirdPersonCamera()
   const sandPump = createSandPump()
   const sandWorm = createSandWorm()
+  const footprints = createFootprints()
+  let printStride = 0
+  let printSide = 1
+  let lastPrintX = 0
+  let lastPrintZ = 0
   // Blender models stream in after start-up; the built-in shapes show until then
   let disposed = false
   loadModels('worm')
@@ -162,6 +168,7 @@ export function createDesertWorld(
   scene.add(player.group)
   scene.add(sandPump.group)
   scene.add(sandWorm.group)
+  scene.add(footprints.mesh)
   scene.add(outposts.group)
 
   // Start on the outpost at the origin, overlooking the sand
@@ -223,7 +230,7 @@ export function createDesertWorld(
   // -----------------------------------------------------------------
   const resolvePrimaryAction = (): PrimaryAction => {
     const tele = sandWorm.telemetry
-    if (tele.phase === 'ridden') return { kind: 'vault', label: 'Vault off', key: 'SPACE' }
+    if (tele.phase === 'ridden') return { kind: 'vault', label: 'Jump off', key: 'SPACE' }
     if (tele.canMount) return { kind: 'mount', label: 'Hook on', key: 'E' }
     // Mashing E on the way to a stunned worm must not plant a pump
     if (tele.phase === 'stunned') return { kind: 'reach_grip', label: 'Sprint to a glowing grip', key: '' }
@@ -269,17 +276,20 @@ export function createDesertWorld(
     sound.unlock()
     const action = resolvePrimaryAction()
     switch (action.kind) {
-      case 'vault':
-        launchFromWorm(1, 0)
+      case 'vault': {
+        // Jump off the side: the right by default, the left while holding A
+        const side = input.left && !input.right ? -1 : 1
+        launchFromWorm(0.25, side * RIDE_TUNING.vaultSide)
         camController.addTrauma(0.3)
-        showBanner('Vaulted off', 2.2)
+        showBanner(side < 0 ? 'Jumped off the left side' : 'Jumped off the right side', 2.2)
         break
+      }
       case 'mount':
         if (sandWorm.mount()) {
           rideCount++
           camController.addTrauma(0.5)
           sound.playHookLatch()
-          showBanner('Hooked on — steer A / D · spur W · rein S', 4.5)
+          showBanner('Hooked on — steer A / D · spur W · rein S · jump off Space', 4.5)
         }
         break
       case 'retrieve_pump':
@@ -383,7 +393,8 @@ export function createDesertWorld(
       const dy = e.clientY - lastPointerY
       lastPointerX = e.clientX
       lastPointerY = e.clientY
-      camController.addLookDelta(dx * 1.15, dy * 1.15)
+      // Drag moves the view like grabbing the world: drag right to look left, drag up to look down
+      camController.addLookDelta(-dx * 1.15, -dy * 1.15)
     }
   }
 
@@ -555,7 +566,20 @@ export function createDesertWorld(
       camController.yaw,
       ground,
       particles,
-      (intensity, isSlide, isRock) => sound.playFootstep(intensity, isSlide, isRock),
+      (intensity, isSlide, isRock, footX, footZ) => {
+        sound.playFootstep(intensity, isSlide, isRock)
+        if (footX === undefined || footZ === undefined || isSlide) return
+        const dx = footX - player.position.x
+        const dz = footZ - player.position.z
+        if (dx * dx + dz * dz < 0.0004) {
+          // Landing: both feet at once
+          const cx = Math.cos(player.facingYaw) * 0.12
+          const sz = Math.sin(player.facingYaw) * 0.12
+          footprints.add(footX + cx, footZ - sz, player.facingYaw, 1, ground, elapsed)
+          footprints.add(footX - cx, footZ + sz, player.facingYaw, -1, ground, elapsed)
+          printStride = 0
+        }
+      },
       riding ? _mountPose : null
     )
 
@@ -619,6 +643,32 @@ export function createDesertWorld(
     outposts.update(player.position, elapsed)
     sky.update(camera.position, elapsed, tele.dustOcclude)
     terrain.update(player.position, elapsed, dynamicState, tele.dustOcclude)
+    footprints.update(elapsed)
+    // Walking prints: one every stride of real distance, alternating feet
+    {
+      const dx = player.position.x - lastPrintX
+      const dz = player.position.z - lastPrintZ
+      lastPrintX = player.position.x
+      lastPrintZ = player.position.z
+      const moved = Math.hypot(dx, dz)
+      if (!riding && player.isGrounded && !player.isSliding && moved < 3) {
+        printStride += moved
+        const stride = player.speed > 9 ? 1.15 : 0.78
+        if (printStride >= stride) {
+          printStride = 0
+          printSide = -printSide
+          const yaw = player.facingYaw
+          footprints.add(
+            player.position.x + Math.cos(yaw) * 0.11 * printSide,
+            player.position.z - Math.sin(yaw) * 0.11 * printSide,
+            yaw,
+            printSide,
+            ground,
+            elapsed
+          )
+        }
+      }
+    }
     motion.update(camera.position, player.position, elapsed, dt, dynamicState, tele.dustOcclude)
     particles.update(dt, tele.dustOcclude)
 
@@ -697,6 +747,7 @@ export function createDesertWorld(
     },
     dispose() {
       disposed = true
+      footprints.dispose()
       environment.dispose()
       cancelAnimationFrame(animFrameId)
       timer.dispose()
