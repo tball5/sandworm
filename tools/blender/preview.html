@@ -27,12 +27,12 @@ gl.load(`/sandworm/models/${file}.glb`, (g) => {
       for (let p = 0; p < 10; p++) { const a = p / 10 * Math.PI * 2; const piv = new THREE.Group(); piv.position.set(Math.cos(a) * HR * 0.98, Math.sin(a) * HR * 0.98, S * 0.92); piv.rotation.z = a; piv.rotation.y = -0.35; piv.add(get('WormPetal').clone()); s.add(piv) }
       const rings = [[32, .96, 1.02, 1.08, .48], [28, .78, .58, .92, .68], [22, .58, .12, .74, .85]]
       for (const [c, rs, zo, ts, ti] of rings) for (let k = 0; k < c; k++) { const a = k / c * Math.PI * 2 + zo * S * 0.3; const pv = new THREE.Group(); pv.position.set(Math.cos(a) * HR * rs, Math.sin(a) * HR * rs, zo * S); pv.rotation.z = a + Math.PI / 2; pv.rotation.x = ti; const t = get('WormTooth').clone(); t.scale.setScalar(ts); pv.add(t); s.add(pv) }
-      for (let i = 1; i < 6; i++) { const seg = get('WormSegment').clone(); const rr = 10.6 * (1.03 - i * 0.004); seg.scale.set(rr, rr, S); seg.position.z = -i * S; seg.rotation.z = (i % 2) * 0.3; s.add(seg); const j = get('WormJoint').clone(); j.scale.copy(seg.scale); j.position.copy(seg.position); s.add(j) }
-      cam.position.set(q.has('front') ? 6 : 34, q.has('front') ? 4 : 10, q.has('front') ? 48 : 30); cam.lookAt(0, 0, q.has('front') ? 0 : -6)
+      for (let i = 1; i < (q.has('back') ? 1 : 6); i++) { const seg = get('WormSegment').clone(); const rr = 10.6 * (1.03 - i * 0.004); seg.scale.set(rr, rr, S); seg.position.z = -i * S; seg.rotation.z = (i % 2) * 0.3; s.add(seg); const j = get('WormJoint').clone(); j.scale.copy(seg.scale); j.position.copy(seg.position); s.add(j) }
+      if (q.has('back')) { cam.position.set(10, 8, -26); cam.lookAt(0, 0, -2) } else { cam.position.set(q.has('front') ? 6 : 34, q.has('front') ? 4 : 10, q.has('front') ? 48 : 30); cam.lookAt(0, 0, q.has('front') ? 0 : -6) }
     } else {
       for (let i = 0; i < 8; i++) { const rr = 3.2 + i * 0.12; for (const n of ['WormSegment', 'WormJoint']) { const seg = get(n).clone(); seg.scale.set(rr, rr, S); seg.position.z = i * S; seg.rotation.z = (i % 2) * 0.3; s.add(seg) } }
       const t = get('WormTail').clone(); t.scale.set(3.2, 3.2, S); s.add(t)
-      cam.position.set(q.has('close') ? 9 : 22, q.has('close') ? 5 : 8, q.has('close') ? 6 : -14); cam.lookAt(0, 0, q.has('close') ? 12 : 4)
+      cam.position.set(q.has('close') ? 9 : q.has('end') ? 5 : 22, q.has('close') ? 5 : q.has('end') ? 3 : 8, q.has('close') ? 6 : q.has('end') ? 46 : -14); cam.lookAt(0, 0, q.has('close') ? 12 : q.has('end') ? 28 : 4)
     }
   } else {
     s.add(g.scene)

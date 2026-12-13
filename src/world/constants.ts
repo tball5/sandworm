@@ -91,5 +91,7 @@ export const RIDE_TUNING = {
   /** Stamina fraction below which the HUD warns that the worm is about to dive */
   warnThreshold: 0.25,
   vaultForward: 22,
+  /** Sideways speed when jumping off the worm's flank */
+  vaultSide: 17,
   vaultUp: 15,
 } as const

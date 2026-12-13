@@ -80,6 +80,25 @@ def cloth_normal(path, size=256, seed=7):
     Image.fromarray(_to_normal(height, 2.4)).save(path)
 
 
+def sand_ripple_normal(path, size=512, seed=11):
+    """Wind ripples for the dunes: gentle windward slope, steep lee face,
+    crests that bend, split and fade, plus loose grains. Ripples run across X."""
+    rng = np.random.default_rng(seed)
+    ys, xs = np.mgrid[0:size, 0:size] / size
+    warp = _fbm(size, 2.4, rng) * 0.55 + _fbm(size, 1.6, rng) * 0.12
+    ripples = 16
+    phase = xs * ripples + warp + ys * 0.0
+    f = phase - np.floor(phase)
+    crest = 0.78
+    h = np.where(f < crest, f / crest, (1 - f) / (1 - crest))
+    h = h * h * (3 - 2 * h)
+    strength = np.clip(0.65 + _fbm(size, 1.8, rng) * 0.35, 0.15, 1.0)
+    grains = _fbm(size, 0.6, rng) * 0.012
+    height = h * strength * 0.5 + grains
+    img = Image.fromarray(_to_normal(height, 7.0))
+    img.save(path, quality=82)
+
+
 def build_all():
     os.makedirs(BUILD_DIR, exist_ok=True)
     chitin = os.path.join(BUILD_DIR, 'chitin_n.png')

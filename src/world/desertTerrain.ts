@@ -74,6 +74,17 @@ export function createDesertTerrain(): DesertTerrain {
   uniforms.uCraterPos.value = craterPosUniforms
   uniforms.uCraterDir.value = craterDirUniforms
 
+  // Baked wind-ripple detail (tools/blender/textures.py); streams in after start-up
+  uniforms.uSandDetail = { value: null }
+  uniforms.uSandDetailOn = { value: 0 }
+  const sandDetail = new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}textures/sand_ripples_n.webp`, () => {
+    uniforms.uSandDetailOn.value = 1
+  })
+  sandDetail.wrapS = THREE.RepeatWrapping
+  sandDetail.wrapT = THREE.RepeatWrapping
+  sandDetail.anisotropy = 8
+  uniforms.uSandDetail.value = sandDetail
+
   const dynamicDeformGLSL = /* glsl */ `
     uniform vec4 uWakePoints[${MAX_WAKE_POINTS}];
     uniform vec4 uRipples[${MAX_RIPPLES}];
@@ -221,6 +232,8 @@ export function createDesertTerrain(): DesertTerrain {
       uniform vec3 uZenithColor;
       uniform float uDustOcclude;
       uniform float uFunnelSwirl;
+      uniform sampler2D uSandDetail;
+      uniform float uSandDetailOn;
 
       ${DUNE_MATH_GLSL}
       ${dynamicDeformGLSL}
@@ -328,6 +341,20 @@ export function createDesertTerrain(): DesertTerrain {
         vec3 detailN = N;
         detailN += tangentWind * (rippleSlope * 0.145 + microRipple * 0.045) * windRippleWeight;
         detailN += tangentPerp * (slipStreaks * 0.11) * leewardMask * detailFade;
+
+        // Baked fine wind ripples up close: two scales so the tiling doesn't show
+        if (uSandDetailOn > 0.5) {
+          float rippleNear = 1.0 - smoothstep(16.0, 70.0, camDist);
+          if (rippleNear > 0.01) {
+            vec2 wuv = vec2(wU, wV);
+            vec2 t1 = texture2D(uSandDetail, wuv / 2.6 + vec2(-uTime * 0.006, 0.0)).xy * 2.0 - 1.0;
+            vec2 t2 = texture2D(uSandDetail, vec2(wU * 0.93 + wV * 0.18, wV - wU * 0.18) / 6.1 + vec2(0.37, 0.11)).xy * 2.0 - 1.0;
+            float patchy = valueNoise(p * 0.09);
+            vec2 tn = t1 * (0.45 + 0.55 * patchy) + t2 * 0.45;
+            float w = rippleNear * (1.0 - leewardMask * 0.85);
+            detailN += (tangentWind * tn.x + tangentPerp * tn.y) * 0.55 * w;
+          }
+        }
 
         // Funnel inward-draining sand streaks around active sand pump
         float funnelVisual = 0.0;
@@ -524,6 +551,7 @@ export function createDesertTerrain(): DesertTerrain {
     dispose() {
       geometry.dispose()
       material.dispose()
+      sandDetail.dispose()
     },
   }
 }

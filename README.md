@@ -20,12 +20,14 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
 5. **Hook on from the side** (E when the big prompt appears). Don't walk into the maw: it throws
    you clear and the worm dives, ending the chance.
 6. **Ride.** Steer with A / D, spur with W, rein in with S. Spurring burns stamina twice as fast.
-   When stamina runs out the worm dives and throws you off; vault off first with Space.
+   When stamina runs out the worm dives and throws you off; jump off the side first with Space (right by default, left while holding A).
 
 ## Features
 
 - **Endless wind-carved dune sea**: player-centered asymmetric dune heightfield with sharp
   ridgelines, slip faces, wind ripples, grain sparkle, horizon self-shadowing and trough bounce light.
+- **Footprints and fine ripples**: boot prints pressed into the sand behind you (one per stride,
+  fading after ~45 s, none on rock), and a baked wind-ripple detail texture on the dunes up close.
 - **Ambient desert motion**: sand ribbons peeling off real dune crests, drifting valley dust and
   airborne grit near the lens.
 - **Rock outposts**: flat-topped mesas with a flag, one per ~820 m grid cell, placed
@@ -48,12 +50,12 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
 | Move | W A S D / arrow keys |
 | Sprint, slip-face glide | Shift |
 | Jump | Space |
-| Orbit camera | Click + drag, or double-click for pointer lock |
+| Orbit camera | Click + drag (drag right to look left, up to look down), or double-click for pointer lock |
 | Zoom | Scroll wheel |
 | Plant / move / retrieve the pump | E |
 | Hook onto a stunned worm | E |
 | Steer / spur / rein in while riding | A D / W / S |
-| Vault off the worm | Space |
+| Jump off the worm's side (hold A for the left) | Space |
 | Look toward the worm | Hold F |
 | Mute | M |
 
@@ -83,7 +85,8 @@ python3 -m venv .venv-blender && .venv-blender/bin/pip install bpy pillow
 BLENDER_PY=.venv-blender/bin/python tools/blender/build.sh
 ```
 
-`build.sh` runs `build_worm.py` and `build_rider.py`, then compresses the files with
+`build.sh` runs `build_worm.py` and `build_rider.py` (the sand ripple texture in `public/textures/`
+comes from `textures.py`), then compresses the files with
 `gltf-transform` (meshopt + WebP). `tools/blender/preview.html` (open it through `npm run dev` at
 `/sandworm/tools/blender/preview.html?file=worm` or `?file=rider`) shows a model on its own.
 
@@ -99,6 +102,7 @@ BLENDER_PY=.venv-blender/bin/python tools/blender/build.sh
 | `src/world/duneMath.ts` | Height field shared by CPU code and terrain shaders |
 | `src/world/outposts.ts` | Rock outpost placement, visuals, and the dunes + rock ground query |
 | `src/assets/models.ts` | Loads the Blender models (meshopt-compressed .glb) |
+| `src/world/footprints.ts` | Boot prints left in the sand |
 | `src/world/environmentMap.ts` | Desert sky/sun environment map that lights the PBR models |
 | `tools/blender/` | Blender scripts that build the worm and rider models |
 | `src/world/constants.ts` | World colors and gameplay tuning (`WORM_TUNING`, `RIDE_TUNING`) |

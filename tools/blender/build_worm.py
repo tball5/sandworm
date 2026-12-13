@@ -70,6 +70,28 @@ def armor_detail(theta, z, plates, body_w, keel_every=2, keel_h=0.07, seed=0.0):
     return dr, col
 
 
+def dome(name, z, radius, facing, bulge, inner, outer, nu=30, nv=5):
+    """A domed cap closing a tube end, facing +Z (facing=1) or -Z (facing=-1)."""
+    def fn(u, v):
+        theta = u * TAU
+        r = radius * max(v, 0.02)
+        ripple = 0.5 + 0.5 * math.sin(v * math.pi * 5 + C.ring_noise(theta, v, 3.0, 1, 2.0))
+        zz = z + facing * bulge * (1 - v * v)
+        col = C.mix(inner, outer, C.smoothstep(0.2, 1.0, v) * 0.7 + 0.3 * ripple * v)
+        return (math.cos(theta) * r, math.sin(theta) * r, zz), col
+
+    return C.grid_object(name, nu, nv, fn, True, (4, 1), outward=lambda c: (0, 0, facing))
+
+
+def join_into(target, others):
+    bpy = C.bpy
+    for o in bpy.context.scene.objects:
+        o.select_set(o is target or o in others)
+    bpy.context.view_layer.objects.active = target
+    bpy.ops.object.join()
+    return target
+
+
 def build_segment():
     prof = [
         (-0.47, 0.84), (-0.55, 0.95), (-0.54, 1.07), (-0.46, 1.09), (-0.36, 1.065),
@@ -90,7 +112,11 @@ def build_segment():
         rr = r + dr
         return (math.cos(theta) * rr, math.sin(theta) * rr, z), col
 
-    return C.grid_object('WormSegment', 60, 26, fn, True, (10, 1), outward=lambda c: (c.x, c.y, 0))
+    seg = C.grid_object('WormSegment', 60, 26, fn, True, (10, 1), outward=lambda c: (c.x, c.y, 0))
+    # Solid ends: when the next segment is hidden under the sand, you see flesh, not a hollow tube
+    rear = dome('SegRear', -0.44, 0.9, -1, 0.06, FLESH_DARK, FLESH)
+    front = dome('SegFront', 0.5, 0.9, 1, 0.05, FLESH_DARK, FLESH)
+    return join_into(seg, [rear, front])
 
 
 def build_joint():
@@ -142,7 +168,9 @@ def build_cowl():
         rr = r + dr * HR
         return (math.cos(theta) * rr, math.sin(theta) * rr, z), col
 
-    return C.grid_object('WormCowl', 120, 44, fn, True, (14, 3), outward=None)
+    cowl = C.grid_object('WormCowl', 120, 44, fn, True, (14, 3), outward=None)
+    back = dome('CowlBack', -0.58 * S, 0.92 * HR, -1, 0.5, FLESH_DARK, FLESH)
+    return join_into(cowl, [back])
 
 
 def build_gullet():
@@ -157,7 +185,10 @@ def build_gullet():
         col = C.mix(col, FLESH_DARK, fold * 0.4)
         return (math.cos(theta) * r, math.sin(theta) * r, z), col
 
-    return C.grid_object('WormGullet', 64, 34, fn, True, (8, 6), outward=lambda c: (-c.x, -c.y, 0))
+    gul = C.grid_object('WormGullet', 64, 34, fn, True, (8, 6), outward=lambda c: (-c.x, -c.y, 0))
+    # Close the far end of the throat (facing back up the throat, toward the mouth)
+    end = dome('GulletEnd', -3.75 * S, 0.3 * HR, 1, -0.4, C.hex_color('#070303'), C.hex_color('#160a08'))
+    return join_into(gul, [end])
 
 
 def build_gum():
