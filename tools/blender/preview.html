@@ -24,7 +24,7 @@ gl.load(`/sandworm/models/${file}.glb`, (g) => {
     const S = 4.35, HR = 11.448
     if (view === 'head') {
       for (const n of ['WormCowl', 'WormGullet', 'WormGum']) s.add(get(n).clone())
-      for (let p = 0; p < 10; p++) { const a = p / 10 * Math.PI * 2; const piv = new THREE.Group(); piv.position.set(Math.cos(a) * HR * 0.98, Math.sin(a) * HR * 0.98, S * 0.92); piv.rotation.z = a; piv.rotation.y = -0.35; piv.add(get('WormPetal').clone()); s.add(piv) }
+      for (let p = 0; p < 10; p++) { const a = p / 10 * Math.PI * 2; const piv = new THREE.Group(); piv.position.set(Math.cos(a) * HR * 0.98, Math.sin(a) * HR * 0.98, S * 0.92); piv.rotation.order = 'ZYX'; piv.rotation.z = a; piv.rotation.y = Number(q.get('flare') ?? 0.35); piv.add(get('WormPetal').clone()); s.add(piv) }
       const rings = [[32, .96, 1.02, 1.08, .48], [28, .78, .58, .92, .68], [22, .58, .12, .74, .85]]
       for (const [c, rs, zo, ts, ti] of rings) for (let k = 0; k < c; k++) { const a = k / c * Math.PI * 2 + zo * S * 0.3; const pv = new THREE.Group(); pv.position.set(Math.cos(a) * HR * rs, Math.sin(a) * HR * rs, zo * S); pv.rotation.z = a + Math.PI / 2; pv.rotation.x = ti; const t = get('WormTooth').clone(); t.scale.setScalar(ts); pv.add(t); s.add(pv) }
       for (let i = 1; i < (q.has('back') ? 1 : 6); i++) { const seg = get('WormSegment').clone(); const rr = 10.6 * (1.03 - i * 0.004); seg.scale.set(rr, rr, S); seg.position.z = -i * S; seg.rotation.z = (i % 2) * 0.3; s.add(seg); const j = get('WormJoint').clone(); j.scale.copy(seg.scale); j.position.copy(seg.position); s.add(j) }
