@@ -3,6 +3,8 @@ import { WIND_DIR } from '../world/constants'
 import { sampleDuneHeight } from '../world/duneMath'
 import type { Ground } from '../world/outposts'
 import type { SandParticlePool } from '../world/particleSystem'
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { type ModelFile, bakeAttributes } from '../assets/models'
 import type { WormMountPose } from '../entities/sandWorm'
 
 export interface PlayerInput {
@@ -50,6 +52,8 @@ export interface PlayerCharacter {
     onFootstep: (intensity: number, isSlide: boolean, isRock: boolean) => void,
     mount: WormMountPose | null
   ) => void
+  /** Swap the built-in shapes for the Blender-built, skinned rider once loaded. */
+  applyModels: (file: ModelFile) => void
   dispose: () => void
 }
 
@@ -311,9 +315,9 @@ export function createPlayerCharacter(): PlayerCharacter {
   const cloakGeo = new THREE.PlaneGeometry(0.56, 1.08, cloakSegX, cloakSegY)
   // Anchor top edge at y=0, hanging downward to y=-1.08
   cloakGeo.translate(0, -0.54, 0)
-  const cloakBasePos = new Float32Array(cloakGeo.attributes.position.array)
+  let cloakBasePos = new Float32Array(cloakGeo.attributes.position.array)
 
-  const cloakMesh = new THREE.Mesh(cloakGeo, cloakMat)
+  const cloakMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(cloakGeo, cloakMat)
   cloakMesh.position.set(0, 0.48, -0.15)
   cloakMesh.castShadow = true
   torso.add(cloakMesh)
@@ -322,9 +326,9 @@ export function createPlayerCharacter(): PlayerCharacter {
   const scarfSegY = 14
   const scarfGeo = new THREE.PlaneGeometry(0.13, 1.25, 2, scarfSegY)
   scarfGeo.translate(0, -0.625, 0)
-  const scarfBasePos = new Float32Array(scarfGeo.attributes.position.array)
+  let scarfBasePos = new Float32Array(scarfGeo.attributes.position.array)
 
-  const scarfMesh = new THREE.Mesh(scarfGeo, scarfMat)
+  const scarfMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(scarfGeo, scarfMat)
   scarfMesh.position.set(0.11, 0.49, -0.11)
   scarfMesh.castShadow = true
   torso.add(scarfMesh)
@@ -394,6 +398,107 @@ export function createPlayerCharacter(): PlayerCharacter {
     geo.computeVertexNormals()
   }
 
+  // ---------------------------------------------------------------
+  // BLENDER MODEL: a skinned body whose bones follow the pivots above
+  // ---------------------------------------------------------------
+  const boneLinks: { bone: THREE.Bone; pivot: THREE.Object3D }[] = []
+  const loadedGeometry: THREE.BufferGeometry[] = []
+  // Meshes cloned from the cached model share its geometry; never dispose those
+  const modelMeshes = new Set<THREE.Object3D>()
+  let modelsApplied = false
+
+  const syncSkeleton = () => {
+    for (const { bone, pivot } of boneLinks) {
+      bone.position.copy(pivot.position)
+      bone.quaternion.copy(pivot.quaternion)
+    }
+  }
+
+  const applyModels = (file: ModelFile) => {
+    if (modelsApplied) return
+    const root = SkeletonUtils.clone(file.scene)
+    const bones = new Map<string, THREE.Bone>()
+    root.traverse((o) => {
+      if (o instanceof THREE.Bone) bones.set(o.name, o)
+    })
+    const pivots: [string, THREE.Object3D][] = [
+      ['hips', hips], ['torso', torso], ['head', headGroup],
+      ['hip_R', rightLeg.hipPivot], ['knee_R', rightLeg.kneePivot],
+      ['hip_L', leftLeg.hipPivot], ['knee_L', leftLeg.kneePivot],
+      ['shoulder_R', rightArm.shoulder], ['elbow_R', rightArm.elbow],
+      ['shoulder_L', leftArm.shoulder], ['elbow_L', leftArm.elbow],
+    ]
+    if (pivots.some(([name]) => !bones.has(name))) {
+      console.warn('Rider model is missing bones; keeping built-in shapes')
+      return
+    }
+    modelsApplied = true
+
+    // The file's bind matrices also carry the mesh dequantisation (the meshes
+    // are compressed). Bake the rest pose into plain float geometry first.
+    root.updateMatrixWorld(true)
+    const _rest = new THREE.Matrix4()
+    root.traverse((o) => {
+      if (!(o instanceof THREE.SkinnedMesh)) return
+      const sk = o.skeleton
+      _rest.multiplyMatrices(sk.bones[0].matrixWorld, sk.boneInverses[0])
+      _rest.premultiply(o.bindMatrixInverse).multiply(o.bindMatrix)
+      const geo = bakeAttributes(o.geometry)
+      geo.applyMatrix4(_rest)
+      loadedGeometry.push(geo)
+      o.geometry = geo
+    })
+
+    // Re-zero the skeleton: Blender bones carry rest rotations, the pivots don't.
+    // Keep each bone where it is, drop its rotation, then re-bind the skin there.
+    const worldPos = new Map<THREE.Bone, THREE.Vector3>()
+    for (const b of bones.values()) worldPos.set(b, b.getWorldPosition(new THREE.Vector3()))
+    for (const b of bones.values()) {
+      const parentPos = b.parent instanceof THREE.Bone ? worldPos.get(b.parent)! : new THREE.Vector3()
+      b.position.copy(worldPos.get(b)!).sub(parentPos)
+      b.quaternion.identity()
+      b.scale.set(1, 1, 1)
+    }
+    root.updateMatrixWorld(true)
+    root.traverse((o) => {
+      if (o instanceof THREE.SkinnedMesh) {
+        o.bind(o.skeleton, new THREE.Matrix4())
+        o.skeleton.calculateInverses()
+        o.castShadow = true
+        o.receiveShadow = true
+        o.frustumCulled = false
+      }
+    })
+    for (const [name, pivot] of pivots) boneLinks.push({ bone: bones.get(name)!, pivot })
+
+    // Hide the built-in body (the holstered pump stays: it's shown/hidden by the game)
+    const keep = new Set<THREE.Object3D>([cloakMesh, scarfMesh])
+    holsterPump.traverse((o) => keep.add(o))
+    bodyRoot.traverse((o) => {
+      if (o instanceof THREE.Mesh && !keep.has(o)) o.visible = false
+    })
+
+    // Cloak and scarf: same vertex animation, Blender-built folds and hems
+    const swapSheet = (mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>, name: string) => {
+      const part = file.parts.get(name)
+      if (!part) return null
+      const geo = part.geometry.clone()
+      loadedGeometry.push(geo)
+      mesh.geometry = geo
+      mesh.material = part.material
+      return new Float32Array(geo.attributes.position.array)
+    }
+    cloakBasePos = swapSheet(cloakMesh, 'cloak_cloth') ?? cloakBasePos
+    scarfBasePos = swapSheet(scarfMesh, 'scarf_cloth') ?? scarfBasePos
+
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh && !(o instanceof THREE.SkinnedMesh)) o.visible = false
+    })
+    root.traverse((o) => modelMeshes.add(o))
+    bodyRoot.add(root)
+    syncSkeleton()
+  }
+
   /** Crouched on the worm's back, gripping the grapnel lines. */
   const updateRiding = (time: number, mount: WormMountPose) => {
     isRiding = true
@@ -421,8 +526,8 @@ export function createPlayerCharacter(): PlayerCharacter {
     rightArm.elbow.rotation.x = -0.5
 
     // Cloak streams straight back in the headwind
-    updateCloth(cloakGeo, cloakBasePos, sway * 2, -0.9, time * 1.6, 0.16, 1.0, 0)
-    updateCloth(scarfGeo, scarfBasePos, sway * 3, -1.3, time * 2.1, 0.24, 1.25, 2.4)
+    updateCloth(cloakMesh.geometry, cloakBasePos, sway * 2, -0.9, time * 1.6, 0.16, 1.0, 0)
+    updateCloth(scarfMesh.geometry, scarfBasePos, sway * 3, -1.3, time * 2.1, 0.24, 1.25, 2.4)
   }
 
   return {
@@ -484,6 +589,7 @@ export function createPlayerCharacter(): PlayerCharacter {
         updateRiding(time, mount)
         noise = 0
         isOnRock = false
+        syncSkeleton()
         return
       }
       if (isRiding) {
@@ -798,7 +904,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       const lwZ = Math.min((_localWind.z / 7.5) * 0.52, -0.12)
 
       updateCloth(
-        cloakGeo,
+        cloakMesh.geometry,
         cloakBasePos,
         lwX,
         lwZ,
@@ -808,7 +914,7 @@ export function createPlayerCharacter(): PlayerCharacter {
         0
       )
       updateCloth(
-        scarfGeo,
+        scarfMesh.geometry,
         scarfBasePos,
         lwX * 1.55,
         lwZ * 1.65,
@@ -817,11 +923,15 @@ export function createPlayerCharacter(): PlayerCharacter {
         1.15,
         2.4
       )
+      syncSkeleton()
     },
 
+    applyModels,
+
     dispose() {
+      for (const g of loadedGeometry) g.dispose()
       group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Mesh && !modelMeshes.has(obj)) {
           obj.geometry.dispose()
         }
       })

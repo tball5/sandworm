@@ -8,6 +8,7 @@ import {
   sampleDuneHeight,
   wrapAngle,
 } from '../world/duneMath'
+import type { ModelLibrary, ModelPart } from '../assets/models'
 import type { Outpost } from '../world/outposts'
 import type { SandParticlePool } from '../world/particleSystem'
 
@@ -102,6 +103,8 @@ export interface SandWorm {
   dismount: () => void
   /** Where the rider sits this frame. */
   getMountPose: (out: WormMountPose) => void
+  /** Swap the built-in shapes for the Blender models once they have loaded. */
+  applyModels: (lib: ModelLibrary) => void
   dispose: () => void
 }
 
@@ -405,7 +408,7 @@ export function createSandWorm(): SandWorm {
     true
   )
   headCowlGeo.rotateX(Math.PI / 2)
-  const headCowl = new THREE.Mesh(headCowlGeo, armorMat)
+  const headCowl = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(headCowlGeo, armorMat)
   headCowl.position.z = SEGMENT_SPACING * 0.25
   headCowl.castShadow = true
   headCowl.receiveShadow = true
@@ -421,18 +424,19 @@ export function createSandWorm(): SandWorm {
     true
   )
   gulletGeo.rotateX(Math.PI / 2)
-  const gullet = new THREE.Mesh(gulletGeo, gulletMat)
+  const gullet = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(gulletGeo, gulletMat)
   gullet.position.z = -SEGMENT_SPACING * 1.4
   headSeg.add(gullet)
 
   // Muscular pale-reddish inner oral rim ring
   const innerRimGeo = new THREE.TorusGeometry(headRadius * 0.96, headRadius * 0.16, 12, 24)
-  const innerRim = new THREE.Mesh(innerRimGeo, innerLipMat)
+  const innerRim = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(innerRimGeo, innerLipMat)
   innerRim.position.z = SEGMENT_SPACING * 0.95
   headSeg.add(innerRim)
 
   // 10 massive flaring armored jaw petals around the circular maw
   const jawPetals: THREE.Group[] = []
+  const petalMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.Material>[] = []
   const petalGeo = new THREE.ConeGeometry(headRadius * 0.42, headRadius * 0.95, 5)
   petalGeo.rotateX(Math.PI / 2)
   petalGeo.translate(0, 0, headRadius * 0.35)
@@ -447,13 +451,14 @@ export function createSandWorm(): SandWorm {
     )
     pivot.rotation.z = ang
 
-    const petalMesh = new THREE.Mesh(
+    const petalMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(
       petalGeo,
       p % 2 === 0 ? armorMat : dustyRidgeMat
     )
     petalMesh.scale.set(0.65, 1.0, 1.0)
     petalMesh.castShadow = true
     pivot.add(petalMesh)
+    petalMeshes.push(petalMesh)
     headSeg.add(pivot)
     jawPetals.push(pivot)
   }
@@ -463,6 +468,7 @@ export function createSandWorm(): SandWorm {
   toothGeo.translate(0, 1.9, 0) // Tip points +Y
 
   const toothRings: THREE.Group[] = []
+  const toothMeshes: THREE.Mesh<THREE.BufferGeometry, THREE.Material>[] = []
   const ringConfigs = [
     { count: 32, rScale: 0.96, zOffset: SEGMENT_SPACING * 1.02, toothScale: 1.08, tiltIn: 0.48 },
     { count: 28, rScale: 0.78, zOffset: SEGMENT_SPACING * 0.58, toothScale: 0.92, tiltIn: 0.68 },
@@ -485,13 +491,81 @@ export function createSandWorm(): SandWorm {
       toothPivot.rotation.x = cfg.tiltIn + (k % 3) * 0.08
 
       const scaleJitter = cfg.toothScale * (0.78 + ((k * 37) % 10) * 0.045)
-      const tooth = new THREE.Mesh(toothGeo, toothMat)
+      const tooth = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(toothGeo, toothMat)
+      toothMeshes.push(tooth)
       tooth.scale.set(scaleJitter * 0.85, scaleJitter, scaleJitter * 0.85)
       toothPivot.add(tooth)
       ringGroup.add(toothPivot)
     }
     headSeg.add(ringGroup)
     toothRings.push(ringGroup)
+  }
+
+  // -----------------------------------------------------------------
+  // BLENDER MODELS: swapped in when public/models/worm.glb has loaded
+  // -----------------------------------------------------------------
+  let modelsApplied = false
+  const sharedGeometry = new Set<THREE.BufferGeometry>()
+  const applyModels = (lib: ModelLibrary) => {
+    const seg = lib.get('WormSegment')
+    const joint = lib.get('WormJoint')
+    const tail = lib.get('WormTail')
+    const cowl = lib.get('WormCowl')
+    const gul = lib.get('WormGullet')
+    const gum = lib.get('WormGum')
+    const petal = lib.get('WormPetal')
+    const tooth = lib.get('WormTooth')
+    if (modelsApplied || !seg || !joint || !tail || !cowl || !gul || !gum || !petal || !tooth) return
+    modelsApplied = true
+    for (const p of lib.values()) sharedGeometry.add(p.geometry)
+
+    // Body: one armoured ring + one joint per segment, and the tail on the last one
+    for (const part of instancedParts) {
+      group.remove(part.mesh)
+      part.mesh.dispose()
+    }
+    instancedParts.length = 0
+    const addInstanced = (p: ModelPart, shadow: boolean, segs: number[], roll: (i: number) => number) => {
+      const mesh = new THREE.InstancedMesh(p.geometry, p.material, segs.length)
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      mesh.castShadow = shadow
+      mesh.receiveShadow = true
+      mesh.frustumCulled = false
+      group.add(mesh)
+      const local = segs.map((i) => {
+        _localObj.position.set(0, 0, 0)
+        _localObj.rotation.set(0, 0, roll(i))
+        _localObj.scale.set(segmentRadii[i], segmentRadii[i], SEGMENT_SPACING)
+        _localObj.updateMatrix()
+        return _localObj.matrix.clone()
+      })
+      instancedParts.push({ mesh, segIndex: segs, local })
+    }
+    const bodySegs = Array.from({ length: SEGMENT_COUNT - 1 }, (_, k) => k + 1)
+    addInstanced(seg, true, bodySegs, (i) => (i % 2) * 0.31)
+    addInstanced(joint, false, bodySegs, () => 0)
+    addInstanced(tail, true, [SEGMENT_COUNT - 1], () => 0)
+
+    // Head: the model parts are authored in head-segment metres
+    headCowl.geometry = cowl.geometry
+    headCowl.material = cowl.material
+    headCowl.position.set(0, 0, 0)
+    gullet.geometry = gul.geometry
+    gullet.material = gul.material
+    gullet.position.set(0, 0, 0)
+    innerRim.geometry = gum.geometry
+    innerRim.material = gum.material
+    innerRim.position.set(0, 0, 0)
+    for (const m of petalMeshes) {
+      m.geometry = petal.geometry
+      m.material = petal.material
+      m.scale.set(1, 1, 1)
+    }
+    for (const m of toothMeshes) {
+      m.geometry = tooth.geometry
+      m.material = tooth.material
+    }
+    syncBodyInstances()
   }
 
   // -----------------------------------------------------------------
@@ -1551,10 +1625,14 @@ export function createSandWorm(): SandWorm {
       telemetry.huntCommitted = phase === 'hunting' && huntCommitted
     },
 
+    applyModels,
+
     dispose() {
+      // Loaded model geometry/materials are shared (cached) and stay alive
       group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) obj.geometry.dispose()
+        if (obj instanceof THREE.Mesh && !sharedGeometry.has(obj.geometry)) obj.geometry.dispose()
       })
+      for (const g of [mainRingGeo, flangeGeo, jointGeo, ridgePlateGeo, headCowlGeo, gulletGeo, innerRimGeo, petalGeo, toothGeo]) g.dispose()
       for (const part of instancedParts) part.mesh.dispose()
       gripMat.dispose()
       beamMat.dispose()

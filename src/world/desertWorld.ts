@@ -4,7 +4,9 @@ import { createSandPump, type PumpStatus } from '../entities/sandPump'
 import { createSandWorm, type WormMountPose, type WormPhase } from '../entities/sandWorm'
 import { createPlayerCharacter, type PlayerInput } from '../player/character'
 import { createThirdPersonCamera } from '../player/thirdPersonCamera'
+import { loadModels } from '../assets/models'
 import { RIDE_TUNING, SUN_DIR, WORLD_COLORS, WORM_TUNING } from './constants'
+import { createDesertEnvironment } from './environmentMap'
 import { createDesertMotionSystem } from './desertMotion'
 import { createDesertTerrain } from './desertTerrain'
 import { computeRelativeBearingRad, createDynamicTerrainState, sampleDuneHeight } from './duneMath'
@@ -118,8 +120,12 @@ export function createDesertWorld(
   scene.add(sunLight.target)
 
   // Dusty blue sky above, warm sand bounce below
-  const hemiLight = new THREE.HemisphereLight('#8cb6df', '#d9934c', 1.15)
+  const hemiLight = new THREE.HemisphereLight('#8cb6df', '#d9934c', 0.85)
   scene.add(hemiLight)
+  // Image-based light for the PBR models (worm, rider, rock)
+  const environment = createDesertEnvironment(renderer)
+  scene.environment = environment
+  scene.environmentIntensity = 0.55
 
   // -----------------------------------------------------------------
   // WORLD SUBSYSTEMS
@@ -135,6 +141,18 @@ export function createDesertWorld(
   const camController = createThirdPersonCamera()
   const sandPump = createSandPump()
   const sandWorm = createSandWorm()
+  // Blender models stream in after start-up; the built-in shapes show until then
+  let disposed = false
+  loadModels('worm')
+    .then((file) => {
+      if (!disposed) sandWorm.applyModels(file.parts)
+    })
+    .catch((err) => console.warn('Worm model failed to load; keeping built-in shapes', err))
+  loadModels('rider')
+    .then((file) => {
+      if (!disposed) player.applyModels(file)
+    })
+    .catch((err) => console.warn('Rider model failed to load; keeping built-in shapes', err))
   const sound = createDesertSoundEngine()
 
   scene.add(sky.mesh)
@@ -678,6 +696,8 @@ export function createDesertWorld(
       camController.addLookDelta(dx, dy)
     },
     dispose() {
+      disposed = true
+      environment.dispose()
       cancelAnimationFrame(animFrameId)
       timer.dispose()
       window.removeEventListener('keydown', onKeyDown)
