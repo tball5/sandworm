@@ -64,8 +64,17 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
 | Look toward the worm | Hold F |
 | Mute | M |
 
-On touch screens, drag to look, use the on-screen D-pad to move, and the action button at the
-bottom for the pump, hooking on and vaulting off.
+On touch screens the left thumb joystick moves you (push it further to go faster), one finger
+drags the view, two fingers pinch to zoom, and the Run, Sand walk and Jump buttons sit on the
+right. The action button at the bottom plants the pump and hooks you on.
+
+### Phones and performance
+
+Phones and other touch devices with a small screen get a lighter render: a lower pixel ratio, no
+MSAA, a smaller shadow map, a coarser dune mesh, a cheaper sand shader (no sparkle or crest
+highlight, shorter self-shadow) and fewer wind particles. On every device the game also watches
+its frame rate and lowers or raises the render resolution to stay smooth. Add `?quality=low` or
+`?quality=high` to the URL to force a tier.
 
 ## Development
 

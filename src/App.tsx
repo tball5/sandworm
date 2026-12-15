@@ -41,7 +41,9 @@ export function App() {
   const [started, setStarted] = useState(false)
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD)
   const [webglError, setWebglError] = useState<string | null>(null)
-  const lookTouchRef = useRef<{ id: number; x: number; y: number } | null>(null)
+  // Fingers on the 3D view (not on HUD controls): one drags the camera, two pinch to zoom
+  const touchesRef = useRef(new Map<number, { x: number; y: number }>())
+  const pinchRef = useRef<number | null>(null)
 
   useEffect(() => {
     const el = mountRef.current
@@ -84,15 +86,15 @@ export function App() {
     worldRef.current?.focusWormNow()
   }, [])
 
-  const endLookTouch = useCallback((e: TouchEvent) => {
-    const look = lookTouchRef.current
-    if (!look) return
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === look.id) {
-        lookTouchRef.current = null
-        return
-      }
-    }
+  const pinchDistance = () => {
+    const [a, b] = [...touchesRef.current.values()]
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0
+  }
+
+  const endViewTouch = useCallback((e: TouchEvent) => {
+    for (let i = 0; i < e.changedTouches.length; i++) touchesRef.current.delete(e.changedTouches[i].identifier)
+    // Dropping to one finger goes back to dragging, from where that finger is now
+    pinchRef.current = touchesRef.current.size >= 2 ? pinchDistance() : null
   }, [])
 
   const handleVirtualInput = useCallback((partial: Partial<PlayerInput>) => {
@@ -100,38 +102,45 @@ export function App() {
   }, [])
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#1b120b]">
+    <main className="relative h-dvh w-screen overflow-hidden bg-[#1b120b]">
       {/* 3D WebGL Viewport */}
       <div
         ref={mountRef}
         className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
         onTouchStart={(e) => {
-          // Track one look-finger by identifier so a second finger on the D-pad
-          // doesn't hijack or reset the camera drag.
-          if (!started || lookTouchRef.current) return
+          // Only fingers that land on the 3D view count; the joystick and buttons
+          // track their own, so moving and looking work at the same time.
+          if (!started) return
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i]
             if (t.target === mountRef.current || t.target === mountRef.current?.firstChild) {
-              lookTouchRef.current = { id: t.identifier, x: t.clientX, y: t.clientY }
-              break
+              touchesRef.current.set(t.identifier, { x: t.clientX, y: t.clientY })
             }
           }
+          if (touchesRef.current.size >= 2) pinchRef.current = pinchDistance()
         }}
         onTouchMove={(e) => {
-          const look = lookTouchRef.current
-          if (!started || !look) return
+          if (!started) return
+          const touches = touchesRef.current
+          let moved: { dx: number; dy: number } | null = null
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i]
-            if (t.identifier === look.id) {
-              worldRef.current?.addTouchLook((t.clientX - look.x) * 1.4, (t.clientY - look.y) * 1.4)
-              look.x = t.clientX
-              look.y = t.clientY
-              break
-            }
+            const prev = touches.get(t.identifier)
+            if (!prev) continue
+            moved = { dx: t.clientX - prev.x, dy: t.clientY - prev.y }
+            touches.set(t.identifier, { x: t.clientX, y: t.clientY })
+          }
+          if (!moved) return
+          if (touches.size >= 2 && pinchRef.current !== null) {
+            const d = pinchDistance()
+            worldRef.current?.addTouchZoom(d - pinchRef.current)
+            pinchRef.current = d
+          } else if (touches.size === 1) {
+            worldRef.current?.addTouchLook(moved.dx * 1.4, moved.dy * 1.4)
           }
         }}
-        onTouchEnd={endLookTouch}
-        onTouchCancel={endLookTouch}
+        onTouchEnd={endViewTouch}
+        onTouchCancel={endViewTouch}
       />
 
       {webglError ? (

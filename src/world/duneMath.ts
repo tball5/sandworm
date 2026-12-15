@@ -259,6 +259,7 @@ export function sampleDuneHeight(
  * the player in snapped steps. Shared with the terrain shader.
  */
 export const TERRAIN_GRID = {
+  /** Grid segments per side at full quality (phones use fewer; see quality.ts) */
   segments: 236,
   /** stretch(g) = g * (near + far * |g|^power), g in -1..1 */
   near: 145,
@@ -296,12 +297,13 @@ export function sampleRenderedDuneHeight(
   z: number,
   anchorX: number,
   anchorZ: number,
-  state?: DynamicTerrainState
+  state?: DynamicTerrainState,
+  segments: number = TERRAIN_GRID.segments
 ): number {
   const gx = unstretchGrid(x - anchorX)
   const gz = unstretchGrid(z - anchorZ)
   if (Math.abs(gx) >= 1 || Math.abs(gz) >= 1) return sampleDuneHeight(x, z, state)
-  const step = 2 / TERRAIN_GRID.segments
+  const step = 2 / segments
   const fx0 = (gx + 1) / step
   const fz0 = (gz + 1) / step
   const ix = Math.floor(fx0)
