@@ -1,6 +1,13 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { type DynamicTerrainState, sampleBaseDuneHeight, sampleDuneHeight, sampleDuneNormal } from './duneMath'
+import {
+  type DynamicTerrainState,
+  sampleBaseDuneHeight,
+  sampleDuneHeight,
+  sampleDuneNormal,
+  sampleRenderedDuneHeight,
+  terrainAnchor,
+} from './duneMath'
 
 /**
  * Rock outposts: flat-topped mesas scattered over the endless desert, one per grid
@@ -96,7 +103,8 @@ export function nearestOutpost(x: number, z: number): Outpost {
 export function rockHeightAt(x: number, z: number, duneHeight: number): number {
   const o = nearestOutpost(x, z)
   const d = Math.hypot(x - o.x, z - o.z)
-  if (d <= o.radius) return o.top
+  // The drawn top has a little relief; follow it so feet don't float or sink
+  if (d <= o.radius) return o.top + mesaTopY(o, x - o.x, z - o.z)
   if (d >= o.radius + o.rampWidth) return -Infinity
   // Straight slope from the rim of the top down to the sand
   const t = (d - o.radius) / o.rampWidth
@@ -112,16 +120,27 @@ export interface Ground {
   normal: (x: number, z: number, out: THREE.Vector3) => THREE.Vector3
   /** Standing on outpost rock (top or upper slope) */
   isRock: (x: number, z: number) => boolean
+  /**
+   * Follow the drawn sand mesh, which is anchored near the player: call once a frame
+   * with the player's position so height() matches the sand on screen.
+   */
+  setAnchor: (playerX: number, playerZ: number) => void
 }
 
 export function createGround(state: DynamicTerrainState): Ground {
+  let anchorX = 0
+  let anchorZ = 0
   const height = (x: number, z: number) => {
-    const dune = sampleDuneHeight(x, z, state)
+    const dune = sampleRenderedDuneHeight(x, z, anchorX, anchorZ, state)
     return Math.max(dune, rockHeightAt(x, z, dune))
   }
   return {
     state,
     height,
+    setAnchor(playerX, playerZ) {
+      anchorX = terrainAnchor(playerX)
+      anchorZ = terrainAnchor(playerZ)
+    },
     normal(x, z, out) {
       const dune = sampleDuneHeight(x, z, state)
       if (rockHeightAt(x, z, dune) <= dune) return sampleDuneNormal(x, z, state, out)
@@ -242,7 +261,7 @@ function buildMesa(o: Outpost): THREE.BufferGeometry {
         // Low relief so the top reads as rock, not a flat disc
         const lx = ca * r
         const lz = sa * r
-        y = noise3(lx * 0.22 + o.seed * 30, 0.5, lz * 0.22) * 0.1 + noise3(lx * 0.7, 2.5, lz * 0.7) * 0.05 + 0.02
+        y = mesaTopY(o, lx, lz)
       } else if (ring < top.length + slope.length) {
         const t = slope[ring - top.length]
         r = o.radius + o.rampWidth * t
@@ -277,9 +296,19 @@ function buildMesa(o: Outpost): THREE.BufferGeometry {
   return paint(geo, o.top, o.x, o.z, (x, z) => sampleBaseDuneHeight(x, z))
 }
 
-/** A lumpy, faceted boulder (closed, outward-facing), in mesa-local coordinates. */
+/** Height of the mesa's flat top (low relief) at mesa-local (lx, lz) */
+function mesaTopY(o: Outpost, lx: number, lz: number): number {
+  return noise3(lx * 0.22 + o.seed * 30, 0.5, lz * 0.22) * 0.1 + noise3(lx * 0.7, 2.5, lz * 0.7) * 0.05 + 0.02
+}
+
+/**
+ * A lumpy, faceted boulder (closed, outward-facing), in mesa-local coordinates.
+ * With `bottomAt`, y is ignored: the stone's lowest point goes there and then it sinks by
+ * `sink` (a fraction of its height), so it is bedded into what's under it, not hovering.
+ */
 function buildBoulder(
   x: number, y: number, z: number, size: number, rand: () => number, originY: number, squash = 0.7,
+  bottomAt?: number, sink = 0,
 ): THREE.BufferGeometry {
   const geo = new THREE.IcosahedronGeometry(1, 1)
   const pos = geo.getAttribute('position') as THREE.BufferAttribute
@@ -295,6 +324,15 @@ function buildBoulder(
     pos.setXYZ(i, px * sx * n, py * sy * n, pz * sz * n)
   }
   geo.rotateY(rand() * Math.PI * 2)
+  if (bottomAt !== undefined) {
+    let minY = Infinity
+    let maxY = -Infinity
+    for (let i = 0; i < pos.count; i++) {
+      minY = Math.min(minY, pos.getY(i))
+      maxY = Math.max(maxY, pos.getY(i))
+    }
+    y = bottomAt - minY - (maxY - minY) * sink
+  }
   geo.translate(x, y, z)
   // Boulders are painted in world space, with the sand line from their own spot
   return paint(geo, originY, 0, 0, () => -Infinity)
@@ -348,17 +386,28 @@ export function createOutpostSystem(): OutpostSystem {
     for (let k = 0; k < 7; k++) {
       const ang = rand() * Math.PI * 2
       const r = o.radius * (0.7 + rand() * 0.25)
-      parts.push(buildBoulder(Math.cos(ang) * r, 0.05, Math.sin(ang) * r, 0.25 + rand() * 0.45, rand, o.top))
+      const lx = Math.cos(ang) * r
+      const lz = Math.sin(ang) * r
+      parts.push(buildBoulder(lx, 0, lz, 0.25 + rand() * 0.45, rand, o.top, 0.7, mesaTopY(o, lx, lz), 0.3))
     }
     // Low slabs set into the top, breaking up the surface
     for (let k = 0; k < 10; k++) {
       const ang = rand() * Math.PI * 2
       const r = o.radius * (0.3 + rand() * 0.6)
-      parts.push(buildBoulder(Math.cos(ang) * r, -0.06, Math.sin(ang) * r, 1.1 + rand() * 1.6, rand, o.top, 0.12))
+      const lx = Math.cos(ang) * r
+      const lz = Math.sin(ang) * r
+      parts.push(buildBoulder(lx, 0, lz, 1.1 + rand() * 1.6, rand, o.top, 0.12, mesaTopY(o, lx, lz), 0.55))
     }
-    // Cairn: flat stacked stones
+    // Cairn: flat stones, each one resting on the one below
+    const cx = -o.radius * 0.55
+    const cz = o.radius * 0.45
+    let rest = mesaTopY(o, cx, cz)
     for (let k = 0; k < 4; k++) {
-      parts.push(buildBoulder(-o.radius * 0.55, 0.25 + k * 0.62, o.radius * 0.45, 0.95 - k * 0.18, rand, o.top, 0.55))
+      const stone = buildBoulder(cx, 0, cz, 0.95 - k * 0.18, rand, o.top, 0.55, rest, 0.18)
+      stone.computeBoundingBox()
+      // Settle the next stone a little into this one's top
+      rest = stone.boundingBox!.max.y - (0.16 - k * 0.025)
+      parts.push(stone)
     }
     const merged = mergeGeometries(parts)
     for (const p of parts) p.dispose()

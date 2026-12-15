@@ -7,6 +7,9 @@ import {
   sampleCrestFactor,
   sampleDuneHeight,
   sampleDuneNormal,
+  sampleRenderedDuneHeight,
+  TERRAIN_GRID,
+  terrainAnchor,
   wrapAngle,
 } from './duneMath'
 
@@ -94,6 +97,30 @@ describe('dune height field', () => {
       const f = sampleCrestFactor(i * 37.1 - 900, i * -21.7 + 400)
       expect(f).toBeGreaterThanOrEqual(0)
       expect(f).toBeLessThanOrEqual(1)
+    }
+  })
+})
+
+describe('sampleRenderedDuneHeight', () => {
+  const ax = terrainAnchor(37.3)
+  const az = terrainAnchor(-12.9)
+  const step = 2 / TERRAIN_GRID.segments
+
+  it('matches the exact dunes at a mesh vertex', () => {
+    // The vertex 3 cells from the middle of the grid on each axis
+    const g = (TERRAIN_GRID.segments / 2 + 3) * step - 1
+    const offset = g * (TERRAIN_GRID.near + TERRAIN_GRID.far * Math.pow(Math.abs(g), TERRAIN_GRID.power))
+    expect(sampleRenderedDuneHeight(ax + offset, az + offset, ax, az)).toBeCloseTo(
+      sampleDuneHeight(ax + offset, az + offset),
+      4
+    )
+  })
+
+  it('stays within a few centimetres of the exact dunes near the player', () => {
+    for (let i = 0; i < 40; i++) {
+      const x = ax + (i * 0.73) % 9 - 4.5
+      const z = az + (i * 1.31) % 9 - 4.5
+      expect(Math.abs(sampleRenderedDuneHeight(x, z, ax, az) - sampleDuneHeight(x, z))).toBeLessThan(0.15)
     }
   })
 })

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CAMERA_SHAKE } from '../world/constants'
 import { sampleDuneHeight } from '../world/duneMath'
 import type { Ground } from '../world/outposts'
 
@@ -166,10 +167,8 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
 
       // Decay burst trauma smoothly
       trauma = Math.max(0, trauma - clampedDt * 0.95)
-      const shakePower = Math.min(
-        1.15,
-        trauma * trauma + continuousTremor * 0.42
-      )
+      const shakePower =
+        Math.min(1.15, trauma * trauma + continuousTremor * 0.42) * CAMERA_SHAKE
 
       // Weighty low-frequency seismic rumble + sharp impact shudder
       const shakeX =

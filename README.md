@@ -7,11 +7,15 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
 ## The loop
 
 1. **Start on a rock outpost.** Rock is silent and the worm can't reach you there.
-2. **Sand walk.** On sand the worm hears footsteps. Walking is quiet; sprinting, sliding and hard
-   landings fill the Footsteps meter. Past the tick it hunts you: stop running or get to rock.
+2. **Sand walk.** On sand the worm hears footsteps. Plain walking fills the Footsteps meter in a
+   few seconds; sprinting and hard landings fill it fast, while gliding down a steep dune face is
+   soft. Sprint only lasts a few
+   seconds before you're winded. Hold C to sand walk: slow, broken sideways slides that leave
+   drag marks in the sand and that the worm can't hear. Past the meter's tick it hunts you:
+   sand walk to go quiet, or get to rock.
    When it gets close it commits to where you stood and a funnel opens there. Sprint out of it,
    or be swallowed and wake up at the nearest outpost.
-3. **Plant the sand pump** (E) on open sand. The worm listens for about 12 seconds, then
+3. **Plant the sand pump** (E) on open sand, at least 25 m out from the foot of the rock. The worm listens for about 12 seconds, then
    commits, opens a draining funnel around the pump and breaches: a ~200 m arc into the sky
    that slams back down and buries the pump.
 4. **The worm resurfaces stunned** after a U-turn underground, usually within running distance,
@@ -48,7 +52,8 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
 | Action | Keys |
 | --- | --- |
 | Move | W A S D / arrow keys |
-| Sprint, slip-face glide | Shift |
+| Sprint (a few seconds), slip-face glide | Shift |
+| Sand walk (quiet) | Hold C (touch: the Sand walk toggle) |
 | Jump | Space |
 | Orbit camera | Click + drag (drag right to look left, up to look down), or double-click for pointer lock |
 | Zoom | Scroll wheel |

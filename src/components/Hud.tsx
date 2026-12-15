@@ -46,6 +46,7 @@ export function Hud({
   onVirtualInput,
 }: HudProps) {
   const [showControls, setShowControls] = useState(false)
+  const [touchSandWalk, setTouchSandWalk] = useState(false)
 
   const phaseLabel = PHASE_LABELS[hud.wormPhase]
   const isAlert =
@@ -102,7 +103,11 @@ export function Hud({
           </span>
           <span className="opacity-35">•</span>
           <span>
-            <strong className="text-[#ffd392]">SHIFT</strong> Sprint (loud on sand)
+            <strong className="text-[#ffd392]">SHIFT</strong> Sprint (short, loud)
+          </span>
+          <span className="opacity-35">•</span>
+          <span>
+            <strong className="text-[#ffd392]">HOLD C</strong> Sand walk (quiet)
           </span>
           <span className="opacity-35">•</span>
           <span>
@@ -239,10 +244,37 @@ export function Hud({
               </span>
             </div>
           )}
+
+          {/* Sprint stamina: only shown while it isn't full */}
+          {!isRiding && (hud.sprintStamina < 0.999 || hud.isWinded) && (
+            <div className="flex items-center gap-2.5">
+              <span className="text-[9px] tracking-[0.2em] text-[#d9bfa0]/70 uppercase">Sprint</span>
+              <div className="relative h-1 flex-1 overflow-hidden rounded-full bg-[#362518]/80">
+                <div
+                  className={`h-full rounded-full transition-all duration-100 ${
+                    hud.isWinded ? 'bg-[#9a6a4a]' : 'bg-gradient-to-r from-[#c9a46a] to-[#f3d79c]'
+                  }`}
+                  style={{ width: `${Math.round(hud.sprintStamina * 100)}%` }}
+                />
+              </div>
+              <span
+                className={`w-12 text-right text-[9px] tracking-[0.14em] uppercase ${
+                  hud.isWinded ? 'text-[#ff9a6b]' : 'text-[#d9bfa0]/70'
+                }`}
+              >
+                {hud.isWinded ? 'Winded' : 'Breath'}
+              </span>
+            </div>
+          )}
         </button>
 
         {/* Top-Right: Audio & Controls */}
         <div className="pointer-events-auto flex items-center gap-2">
+          {hud.isSandWalking && (
+            <div className="rounded-full border border-[#f5d8a8]/25 bg-[#18100a]/55 px-3 py-1.5 text-[10px] font-medium tracking-[0.22em] text-[#f5cfa0] uppercase backdrop-blur-md">
+              Sand walk
+            </div>
+          )}
           {hud.isSliding && (
             <div className="hidden rounded-full border border-[#f5d8a8]/25 bg-[#18100a]/55 px-3 py-1.5 text-[10px] font-medium tracking-[0.22em] text-[#f5cfa0] uppercase backdrop-blur-md sm:block">
               Dune Glide
@@ -302,8 +334,12 @@ export function Hud({
               <span className="font-mono text-[#ffe0ad]">W A S D</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#d6be9c]/75">Sprint / Slip-face glide</span>
+              <span className="text-[#d6be9c]/75">Sprint (a few seconds) / Slip-face glide</span>
               <span className="font-mono text-[#ffe0ad]">SHIFT</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#d6be9c]/75">Sand walk (quiet)</span>
+              <span className="font-mono text-[#ffe0ad]">HOLD C</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Leap over crests</span>
@@ -325,10 +361,14 @@ export function Hud({
               Sand walk
             </div>
             <p className="text-[11px] leading-relaxed text-[#d6be9c]/80">
-              On sand the worm hears footsteps. Walking is quiet; sprinting, sliding and hard
-              landings fill the <strong className="text-[#ffe0ad]">Footsteps</strong> meter. Past the
-              tick it hunts you: stop running or reach a rock outpost. If a funnel opens under you,
-              sprint out of it. Rock is silent and safe.
+              On sand the worm hears footsteps. Plain walking fills the{' '}
+              <strong className="text-[#ffe0ad]">Footsteps</strong> meter in a few seconds; sprinting
+              and hard landings fill it fast. Past the tick it hunts you. Gliding down a steep dune
+              face is soft. Hold{' '}
+              <strong className="text-[#ffe0ad]">C</strong> to sand walk: slow, broken sideways slides
+              that leave drag marks and that it can&apos;t hear. Sprint only lasts a few seconds, then
+              you&apos;re winded until your breath comes back. If a funnel opens under you, sprint out
+              of it. Rock is silent and safe.
             </p>
             <div className="mt-3 mb-1 text-[10px] font-semibold tracking-[0.24em] text-[#e6b36a] uppercase">
               Riding
@@ -401,7 +441,7 @@ export function Hud({
           >
             {hud.huntCommitted
               ? 'Funnel opening — sprint out of it now!'
-              : 'It hears you — stop running or reach rock'}
+              : 'It hears you — sand walk [C] or reach rock'}
           </div>
         )}
         {hud.wormPhase === 'stunned' && (
@@ -436,7 +476,23 @@ export function Hud({
       <div className="flex items-end justify-between gap-4">
         {/* Touch D-pad (only visible on small/touch viewports) */}
         <div className="pointer-events-auto grid grid-cols-3 gap-1.5 sm:hidden">
-          <div />
+          <button
+            type="button"
+            onClick={() => {
+              const on = !touchSandWalk
+              setTouchSandWalk(on)
+              onVirtualInput({ sandWalk: on })
+            }}
+            className={`flex h-11 w-11 items-center justify-center rounded-xl border text-[8px] leading-tight tracking-wider uppercase ${
+              touchSandWalk
+                ? 'border-[#ffd27a]/70 bg-[#e5a858]/40 text-[#fff0cf]'
+                : 'border-[#f5d8a8]/20 bg-[#18100a]/60 text-[#f4dfc0]'
+            }`}
+          >
+            Sand
+            <br />
+            walk
+          </button>
           <button
             type="button"
             onPointerDown={() => onVirtualInput({ forward: true })}
@@ -446,7 +502,15 @@ export function Hud({
           >
             ▲
           </button>
-          <div />
+          <button
+            type="button"
+            onPointerDown={() => onVirtualInput({ sprint: true })}
+            onPointerUp={() => onVirtualInput({ sprint: false })}
+            onPointerLeave={() => onVirtualInput({ sprint: false })}
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#f5d8a8]/20 bg-[#18100a]/60 text-[8px] tracking-wider text-[#f4dfc0] uppercase active:bg-[#e5a858]/35"
+          >
+            Run
+          </button>
           <button
             type="button"
             onPointerDown={() => onVirtualInput({ left: true })}

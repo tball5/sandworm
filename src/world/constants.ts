@@ -75,6 +75,10 @@ export const WORM_TUNING = {
   diveSpeed: 26,
   /** Clearance a surfaced worm keeps from outpost rock */
   outpostClearance: 22,
+  /** Clearance an underground worm (and its wake) keeps from outpost rock */
+  outpostClearanceUnderground: 6,
+  /** The pump can't be planted closer than this to the foot of an outpost's rock */
+  pumpRockClearance: 25,
 } as const
 
 /** Worm riding tuning. */
@@ -91,7 +95,37 @@ export const RIDE_TUNING = {
   /** Stamina fraction below which the HUD warns that the worm is about to dive */
   warnThreshold: 0.25,
   vaultForward: 22,
-  /** Sideways speed when jumping off the worm's flank */
-  vaultSide: 17,
-  vaultUp: 15,
+  /** Sideways speed when jumping off the worm's flank (carried through the air, so you land well clear) */
+  vaultSide: 32,
+  vaultUp: 17,
 } as const
+
+/** On-foot movement tuning: walking, the short sprint and the quiet sand walk. */
+export const MOVE_TUNING = {
+  walkSpeed: 7.4,
+  /** Walking while winded (sprint stamina empty) */
+  windedWalkSpeed: 6.2,
+  /** Seconds of sprint from full stamina */
+  sprintSeconds: 3.5,
+  /** Seconds after letting go of sprint before stamina starts coming back */
+  sprintRecoverDelay: 0.8,
+  /** Seconds to refill stamina from empty */
+  sprintRecoverSeconds: 6,
+  /** After running dry you can't sprint again until stamina is back to this fraction */
+  windedUntil: 0.4,
+  /** Sand walk: forward speed, and sideways slide speed at the middle of each step (m/s) */
+  sandWalkSpeed: 3.6,
+  sandWalkLateral: 2.4,
+  /** Footstep noise (0..1) each gait settles toward on sand */
+  walkNoise: 0.85,
+  loudNoise: 1,
+  sandWalkNoise: 0.1,
+  /** Gliding down a slip face: soft, quieter than walking */
+  glideNoise: 0.2,
+  /** Per-second rise of footstep noise: walking creeps up, sprinting and sliding shoot up */
+  walkNoiseRise: 0.12,
+  loudNoiseRise: 0.45,
+} as const
+
+/** Strength of all camera shake (pump thumps, tremor, breaches); 1 = original */
+export const CAMERA_SHAKE = 0.5

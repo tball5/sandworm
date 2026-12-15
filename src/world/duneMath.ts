@@ -254,6 +254,75 @@ export function sampleDuneHeight(
   return sampleBaseDuneHeight(x, z) + sampleDynamicDisplacement(x, z, state)
 }
 
+/**
+ * The drawn dune mesh: a square grid stretched outward from an anchor that follows
+ * the player in snapped steps. Shared with the terrain shader.
+ */
+export const TERRAIN_GRID = {
+  segments: 236,
+  /** stretch(g) = g * (near + far * |g|^power), g in -1..1 */
+  near: 145,
+  far: 1405,
+  power: 2.65,
+  /** The anchor follows the player in steps this size (m) */
+  snap: 1.25,
+} as const
+
+export function terrainAnchor(v: number): number {
+  return Math.round(v / TERRAIN_GRID.snap) * TERRAIN_GRID.snap
+}
+
+const stretchGrid = (g: number) => g * (TERRAIN_GRID.near + TERRAIN_GRID.far * Math.pow(Math.abs(g), TERRAIN_GRID.power))
+
+/** Grid coordinate g whose stretched offset is `offset` (Newton's method; stretch is monotonic) */
+const unstretchGrid = (offset: number) => {
+  let g = offset / TERRAIN_GRID.near
+  for (let k = 0; k < 6; k++) {
+    const a = Math.abs(g)
+    const f = stretchGrid(g) - offset
+    const df = TERRAIN_GRID.near + TERRAIN_GRID.far * (TERRAIN_GRID.power + 1) * Math.pow(a, TERRAIN_GRID.power)
+    g -= f / df
+  }
+  return g
+}
+
+/**
+ * Height of the sand as it is actually drawn: the mesh is flat between its vertices
+ * (about 1.2 m apart near the player), so on curved crests it sits a little below the
+ * exact dune height. Standing things on this keeps feet on the visible sand.
+ */
+export function sampleRenderedDuneHeight(
+  x: number,
+  z: number,
+  anchorX: number,
+  anchorZ: number,
+  state?: DynamicTerrainState
+): number {
+  const gx = unstretchGrid(x - anchorX)
+  const gz = unstretchGrid(z - anchorZ)
+  if (Math.abs(gx) >= 1 || Math.abs(gz) >= 1) return sampleDuneHeight(x, z, state)
+  const step = 2 / TERRAIN_GRID.segments
+  const fx0 = (gx + 1) / step
+  const fz0 = (gz + 1) / step
+  const ix = Math.floor(fx0)
+  const iz = Math.floor(fz0)
+  const fx = fx0 - ix
+  const fz = fz0 - iz
+  const vx0 = anchorX + stretchGrid(ix * step - 1)
+  const vx1 = anchorX + stretchGrid((ix + 1) * step - 1)
+  const vz0 = anchorZ + stretchGrid(iz * step - 1)
+  const vz1 = anchorZ + stretchGrid((iz + 1) * step - 1)
+  // Each grid square is two triangles split along its (0,1)-(1,0) diagonal (three.js PlaneGeometry)
+  const h01 = sampleDuneHeight(vx0, vz1, state)
+  const h10 = sampleDuneHeight(vx1, vz0, state)
+  if (fx + fz <= 1) {
+    const h00 = sampleDuneHeight(vx0, vz0, state)
+    return h00 + fx * (h10 - h00) + fz * (h01 - h00)
+  }
+  const h11 = sampleDuneHeight(vx1, vz1, state)
+  return h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11)
+}
+
 const _normalOut = new THREE.Vector3()
 
 /**
