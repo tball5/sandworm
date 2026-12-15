@@ -16,6 +16,12 @@ export interface PlayerInput {
   /** Sand walk: slow, broken sideways slides the worm can't hear */
   sandWalk: boolean
   jump: boolean
+  /**
+   * Touch joystick, -1..1 (x right, y forward). When pushed it replaces the four
+   * direction keys, and pushing it part-way moves slower.
+   */
+  stickX: number
+  stickY: number
 }
 
 export interface PlayerCharacter {
@@ -649,10 +655,19 @@ export function createPlayerCharacter(): PlayerCharacter {
       // 1. Desired movement direction relative to camera yaw
       let moveX = 0
       let moveZ = 0
-      if (input.forward) moveZ -= 1
-      if (input.backward) moveZ += 1
-      if (input.left) moveX -= 1
-      if (input.right) moveX += 1
+      // How far the move input is pushed (keys are all-or-nothing; the stick is analog)
+      let push = 1
+      const stickLen = Math.hypot(input.stickX, input.stickY)
+      if (stickLen > 0.18) {
+        moveX = input.stickX
+        moveZ = -input.stickY
+        push = Math.min(1, 0.3 + ((stickLen - 0.18) / 0.62) * 0.7)
+      } else {
+        if (input.forward) moveZ -= 1
+        if (input.backward) moveZ += 1
+        if (input.left) moveX -= 1
+        if (input.right) moveX += 1
+      }
 
       const hasInput = moveX !== 0 || moveZ !== 0
       if (hasInput) {
@@ -724,6 +739,8 @@ export function createPlayerCharacter(): PlayerCharacter {
           ? 1.42 + slopeSteepness * 2.2
           : 1.0 + moveAlongDownhill * slopeSteepness * 1.65
         targetSpeed = baseWalk * Math.max(0.62, Math.min(slopeMod, 1.75))
+        // A half-pushed stick walks slowly (sprint and sand walk keep their own pace)
+        if (!sprinting && !isSandWalking) targetSpeed *= push
       }
 
       // Reduce speed momentarily during pump planting kneel

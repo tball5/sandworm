@@ -13,6 +13,7 @@ import { createDesertTerrain } from './desertTerrain'
 import { computeRelativeBearingRad, createDynamicTerrainState, sampleDuneHeight } from './duneMath'
 import { createGround, createOutpostSystem, nearestOutpost } from './outposts'
 import { createSandParticlePool } from './particleSystem'
+import { createResolutionScaler, detectQuality } from './quality'
 import { createSkyAtmosphere } from './skyAtmosphere'
 
 /** What the primary action (E key / action button) does right now. */
@@ -72,6 +73,8 @@ export interface DesertWorldController {
   focusWormNow: () => void
   setVirtualInput: (partial: Partial<PlayerInput>) => void
   addTouchLook: (dx: number, dy: number) => void
+  /** Pinch: positive spreads the fingers (zoom in), in screen pixels */
+  addTouchZoom: (spreadPixels: number) => void
   dispose: () => void
 }
 
@@ -85,11 +88,12 @@ export function createDesertWorld(
   // -----------------------------------------------------------------
   // RENDERER, SCENE & LIGHTING
   // -----------------------------------------------------------------
+  const quality = detectQuality()
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    antialias: quality.antialias,
     powerPreference: 'high-performance',
   })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  renderer.setPixelRatio(quality.maxPixelRatio)
   renderer.setSize(container.clientWidth, container.clientHeight)
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
@@ -108,7 +112,7 @@ export function createDesertWorld(
     3600
   )
 
-  const SHADOW_MAP_SIZE = 2048
+  const SHADOW_MAP_SIZE = quality.shadowMapSize
   const SHADOW_SPAN = 135
   const sunLight = new THREE.DirectionalLight('#fff0d2', 3.4)
   sunLight.castShadow = true
@@ -136,11 +140,11 @@ export function createDesertWorld(
   // WORLD SUBSYSTEMS
   // -----------------------------------------------------------------
   const dynamicState = createDynamicTerrainState()
-  const ground = createGround(dynamicState)
+  const ground = createGround(dynamicState, quality.terrainSegments)
   const outposts = createOutpostSystem()
   const sky = createSkyAtmosphere()
-  const terrain = createDesertTerrain()
-  const motion = createDesertMotionSystem()
+  const terrain = createDesertTerrain(quality)
+  const motion = createDesertMotionSystem(quality.low)
   const particles = createSandParticlePool()
   const player = createPlayerCharacter()
   const camController = createThirdPersonCamera()
@@ -190,6 +194,8 @@ export function createDesertWorld(
     sprint: false,
     sandWalk: false,
     jump: false,
+    stickX: 0,
+    stickY: 0,
   }
 
   let experienceStarted = false
@@ -227,6 +233,8 @@ export function createDesertWorld(
     input.sprint = false
     input.sandWalk = false
     input.jump = false
+    input.stickX = 0
+    input.stickY = 0
     focusWormHeld = false
     isDragging = false
   }
@@ -436,10 +444,19 @@ export function createDesertWorld(
     if (document.hidden) clearInputs()
   }
 
+  const applyPixelRatio = (pixelRatio: number) => {
+    renderer.setPixelRatio(pixelRatio)
+    renderer.setSize(container.clientWidth, Math.max(container.clientHeight, 1))
+    particles.setPixelRatio(pixelRatio)
+    motion.setPixelRatio(pixelRatio)
+  }
+  // Drops the resolution when frames run slow (phones, weak laptops), raises it back with headroom
+  const resolution = createResolutionScaler(quality, applyPixelRatio)
+
   const onResize = () => {
     const w = container.clientWidth
     const h = Math.max(container.clientHeight, 1)
-    const pixelRatio = Math.min(window.devicePixelRatio, 2)
+    const pixelRatio = resolution.pixelRatio
     camera.aspect = w / h
     camera.updateProjectionMatrix()
     renderer.setPixelRatio(pixelRatio)
@@ -535,8 +552,10 @@ export function createDesertWorld(
   const tick = (timestamp: number) => {
     animFrameId = requestAnimationFrame(tick)
     timer.update(timestamp)
-    const dt = Math.min(timer.getDelta(), 0.05)
+    const frameSeconds = timer.getDelta()
+    const dt = Math.min(frameSeconds, 0.05)
     elapsed += dt
+    resolution.tick(frameSeconds)
 
     if (bannerTimer > 0) {
       bannerTimer -= dt
@@ -761,6 +780,9 @@ export function createDesertWorld(
     },
     setVirtualInput(partial) {
       Object.assign(input, partial)
+    },
+    addTouchZoom(spreadPixels) {
+      camController.addZoomDelta(-spreadPixels * 3.2)
     },
     addTouchLook(dx, dy) {
       camController.addLookDelta(dx, dy)

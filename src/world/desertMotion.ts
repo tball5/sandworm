@@ -34,7 +34,8 @@ interface ValleyCloud {
   scale: number
 }
 
-export function createDesertMotionSystem(): DesertMotionSystem {
+/** @param low Phones: fewer drifting dust clouds, crest ribbons and grit (less overdraw) */
+export function createDesertMotionSystem(low = false): DesertMotionSystem {
   const group = new THREE.Group()
 
   // ---------------------------------------------------------------------
@@ -132,7 +133,7 @@ export function createDesertMotionSystem(): DesertMotionSystem {
 
   const windYaw = Math.atan2(-WIND_DIR.y, WIND_DIR.x)
   const ribbons: CrestRibbonAnchor[] = []
-  const RIBBON_COUNT = 34
+  const RIBBON_COUNT = low ? 18 : 34
 
   const findCrestSpotNear = (cx: number, cz: number, minR: number, maxR: number) => {
     let bestX = cx + (Math.random() - 0.5) * maxR
@@ -254,7 +255,7 @@ export function createDesertMotionSystem(): DesertMotionSystem {
   })
 
   const clouds: ValleyCloud[] = []
-  const CLOUD_COUNT = 26
+  const CLOUD_COUNT = low ? 12 : 26
   for (let i = 0; i < CLOUD_COUNT; i++) {
     const mesh = new THREE.Mesh(cloudGeo, cloudMat)
     const scale = 55 + Math.random() * 85
@@ -274,7 +275,7 @@ export function createDesertMotionSystem(): DesertMotionSystem {
   // ---------------------------------------------------------------------
   // 3. AIRBORNE SUNLIT GRIT & NEAR-LENS DRIFTING DUST MOTES (GPU WRAPPED)
   // ---------------------------------------------------------------------
-  const GRIT_COUNT = 2400
+  const GRIT_COUNT = low ? 1100 : 2400
   const gritPositions = new Float32Array(GRIT_COUNT * 3)
   const gritSeeds = new Float32Array(GRIT_COUNT * 3)
   const BOX_XZ = 140

@@ -127,11 +127,11 @@ export interface Ground {
   setAnchor: (playerX: number, playerZ: number) => void
 }
 
-export function createGround(state: DynamicTerrainState): Ground {
+export function createGround(state: DynamicTerrainState, terrainSegments?: number): Ground {
   let anchorX = 0
   let anchorZ = 0
   const height = (x: number, z: number) => {
-    const dune = sampleRenderedDuneHeight(x, z, anchorX, anchorZ, state)
+    const dune = sampleRenderedDuneHeight(x, z, anchorX, anchorZ, state, terrainSegments)
     return Math.max(dune, rockHeightAt(x, z, dune))
   }
   return {

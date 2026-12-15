@@ -9,6 +9,7 @@ import {
   TERRAIN_GRID,
   terrainAnchor,
 } from './duneMath'
+import type { QualitySettings } from './quality'
 
 export interface DesertTerrain {
   mesh: THREE.Mesh
@@ -21,12 +22,11 @@ export interface DesertTerrain {
   dispose: () => void
 }
 
-const GRID_SEGMENTS = TERRAIN_GRID.segments
 
-export function createDesertTerrain(): DesertTerrain {
+export function createDesertTerrain(quality: QualitySettings): DesertTerrain {
   // Normalized [-1, 1] x [-1, 1] plane stretched non-linearly in the vertex shader
   // so vertices are ~1.2m apart near the player/pump and stretch to 1550m.
-  const geometry = new THREE.PlaneGeometry(2, 2, GRID_SEGMENTS, GRID_SEGMENTS)
+  const geometry = new THREE.PlaneGeometry(2, 2, quality.terrainSegments, quality.terrainSegments)
   geometry.rotateX(-Math.PI / 2)
 
   // Pack dynamic deformation uniform arrays
@@ -170,6 +170,7 @@ export function createDesertTerrain(): DesertTerrain {
 
   const material = new THREE.ShaderMaterial({
     lights: true,
+    defines: quality.low ? { LOW_QUALITY: '' } : {},
     uniforms,
     vertexShader: /* glsl */ `
       #define HAS_NORMAL
@@ -274,7 +275,11 @@ export function createDesertTerrain(): DesertTerrain {
         // Reduce steps far away for crisp performance
         float shadow = 1.0;
         float t = 2.6;
-        float maxSteps = camDist < 320.0 ? 6.0 : 4.0;
+        #ifdef LOW_QUALITY
+          float maxSteps = 3.0;
+        #else
+          float maxSteps = camDist < 320.0 ? 6.0 : 4.0;
+        #endif
         for (int i = 0; i < 6; i++) {
           if (float(i) >= maxSteps) break;
           vec3 samplePos = worldPos + sunDir * t;
@@ -295,23 +300,32 @@ export function createDesertTerrain(): DesertTerrain {
         vec3 viewDir = viewVec / max(camDist, 0.0001);
         vec3 sunDir = normalize(uSunDir);
 
-        // Analytical high-precision normal per pixel so ridge crests stay razor sharp at ALL distances
-        float eps = clamp(0.28 + camDist * 0.0014, 0.28, 1.8);
         vec2 p = vWorldPos.xz;
-        float hL = totalDuneHeight(p - vec2(eps, 0.0));
-        float hR = totalDuneHeight(p + vec2(eps, 0.0));
-        float hD = totalDuneHeight(p - vec2(0.0, eps));
-        float hU = totalDuneHeight(p + vec2(0.0, eps));
-        vec3 N = normalize(vec3(hL - hR, 2.0 * eps, hD - hU));
+        #ifdef LOW_QUALITY
+          // Phones: the mesh's own (per-vertex) normal; crests a little softer, far cheaper
+          vec3 N = normalize(vVertexNormal);
+        #else
+          // Analytical high-precision normal per pixel so ridge crests stay razor sharp at ALL distances
+          float eps = clamp(0.28 + camDist * 0.0014, 0.28, 1.8);
+          float hL = totalDuneHeight(p - vec2(eps, 0.0));
+          float hR = totalDuneHeight(p + vec2(eps, 0.0));
+          float hD = totalDuneHeight(p - vec2(0.0, eps));
+          float hU = totalDuneHeight(p + vec2(0.0, eps));
+          vec3 N = normalize(vec3(hL - hR, 2.0 * eps, hD - hU));
+        #endif
 
         // Identify steep leeward slip faces vs windward ripple slopes
         float slope = 1.0 - N.y;
         float leewardMask = smoothstep(0.02, 0.22, dot(N.xz, uWindDir)) * smoothstep(0.06, 0.16, slope);
 
         // Crest factor (sharp positive curvature at ridgelines)
-        float hC = totalDuneHeight(p);
-        float curvature = max(0.0, (hC * 4.0 - (hL + hR + hD + hU)) / (eps * eps) * 1.4);
-        float crestHighlight = clamp(curvature, 0.0, 1.0);
+        #ifdef LOW_QUALITY
+          float crestHighlight = 0.0;
+        #else
+          float hC = totalDuneHeight(p);
+          float curvature = max(0.0, (hC * 4.0 - (hL + hR + hD + hU)) / (eps * eps) * 1.4);
+          float crestHighlight = clamp(curvature, 0.0, 1.0);
+        #endif
 
         // -----------------------------------------------------------
         // 1. FINE-GRAINED WIND RIPPLES & SLIP-FACE TRICKLE STREAKS
@@ -456,6 +470,7 @@ export function createDesertTerrain(): DesertTerrain {
 
         // Quartz micro-grains that glint as the camera moves
         float sparkle = 0.0;
+        #ifndef LOW_QUALITY
         if (camDist < 75.0 && shadowFactor > 0.25) {
           float sparkleFade = (1.0 - smoothstep(14.0, 75.0, camDist)) * smoothstep(0.05, 0.45, NdotL);
           // Two layered grain scales so sparkles stay crisp close up and mid-range
@@ -471,6 +486,7 @@ export function createDesertTerrain(): DesertTerrain {
 
           sparkle = (glint1 * 1.65 + glint2 * 0.95) * sparkleFade * shadowFactor * sunOcclude;
         }
+        #endif
 
         // Subtle wind-blown blowing sand veil skimming over sharp crests
         float crestWindSheen = crestHighlight * pow(1.0 - NdotV, 2.2) * 0.05 * (0.5 + 0.5 * sin(wU * 0.35 - uTime * 2.2 + wV * 0.12));
