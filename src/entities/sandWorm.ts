@@ -1000,9 +1000,33 @@ export function createSandWorm(): SandWorm {
         dirZ /= norm
       }
     }
-    breachDir.set(dirX, dirZ)
     breachPeakHeight = 76 + Math.random() * 14
     breachSpan = 88 + Math.random() * 14
+
+    // Never arc onto outpost rock: swing the leap round until its path is all sand
+    const arcClear = (cx: number, cz: number) => {
+      for (let t = 0.2; t <= 1.21; t += 0.2) {
+        const px = targetX + cx * breachSpan * t
+        const pz = targetZ + cz * breachSpan * t
+        const o = ctx.nearestOutpost(px, pz)
+        if (Math.hypot(px - o.x, pz - o.z) < o.radius + o.rampWidth + WORM_TUNING.outpostClearanceUnderground) return false
+      }
+      return true
+    }
+    if (!arcClear(dirX, dirZ)) {
+      for (const turn of [0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, Math.PI]) {
+        const c = Math.cos(turn)
+        const sn = Math.sin(turn)
+        const cx = dirX * c - dirZ * sn
+        const cz = dirX * sn + dirZ * c
+        if (arcClear(cx, cz)) {
+          dirX = cx
+          dirZ = cz
+          break
+        }
+      }
+    }
+    breachDir.set(dirX, dirZ)
 
     // Bend the underground U-turn toward the player's side, so the stunned worm
     // resurfaces within running distance.
@@ -1140,6 +1164,60 @@ export function createSandWorm(): SandWorm {
     dynamicState.funnel.depth *= Math.exp(-2.2 * dt)
   }
 
+  /** Which way the worm last swam round a rock (kept when it hits the rock head-on) */
+  let orbitSide = 1
+
+  /** Turn away from the nearest outpost rock before reaching it */
+  const steerAroundOutposts = (dt: number, ctx: WormUpdateContext, margin: number) => {
+    const o = ctx.nearestOutpost(subPos.x, subPos.y)
+    const ox = subPos.x - o.x
+    const oz = subPos.y - o.z
+    const od = Math.hypot(ox, oz)
+    const clear = o.radius + o.rampWidth + margin
+    if (od >= clear + 40) return
+    const fx = Math.cos(subHeading)
+    const fz = Math.sin(subHeading)
+    const closing = -(ox * fx + oz * fz) / Math.max(od, 0.01) // >0 when heading toward the rock
+    if (closing > -0.2) {
+      const urgency = Math.min(1, (clear + 40 - od) / 40)
+      // Turn toward whichever tangent is closer
+      const side = fx * oz - fz * ox >= 0 ? -1 : 1
+      subHeading += side * urgency * 2.4 * dt
+    }
+  }
+
+  /** Hard limit: if steering lost the fight (a hard chase, a rider), slide the head along the rock's edge */
+  const keepOutOfOutposts = (ctx: WormUpdateContext, margin: number) => {
+    const o = ctx.nearestOutpost(subPos.x, subPos.y)
+    const ox = subPos.x - o.x
+    const oz = subPos.y - o.z
+    const od = Math.max(Math.hypot(ox, oz), 0.01)
+    const clear = o.radius + o.rampWidth + margin
+    if (od >= clear) return
+    const nx = ox / od
+    const nz = oz / od
+    subPos.x = o.x + nx * clear
+    subPos.y = o.z + nz * clear
+    // Swim along the edge (whichever way it was already leaning), so a target on the
+    // far side of the rock can't pin it head-on against the rock
+    const fx = Math.cos(subHeading)
+    const fz = Math.sin(subHeading)
+    const cross = fx * nz - fz * nx
+    const side = cross > 0.05 ? -1 : cross < -0.05 ? 1 : orbitSide
+    orbitSide = side
+    subHeading = Math.atan2(nx * side, -nz * side)
+  }
+
+  /**
+   * How close the head must get to (x, z) to breach there. A target at the foot of an
+   * outpost is inside the rock's keep-out ring, so the worm breaches from the ring's edge.
+   */
+  const breachReach = (x: number, z: number, ctx: WormUpdateContext) => {
+    const o = ctx.nearestOutpost(x, z)
+    const clear = o.radius + o.rampWidth + WORM_TUNING.outpostClearanceUnderground
+    return WORM_TUNING.breachTriggerRange + Math.max(0, clear - Math.hypot(x - o.x, z - o.z))
+  }
+
   const updateUnderground = (dt: number, ctx: WormUpdateContext) => {
     const { playerPos, pumpPos, dynamicState, particles } = ctx
     group.visible = false
@@ -1183,7 +1261,7 @@ export function createSandWorm(): SandWorm {
         dynamicState,
         particles
       )
-      if (dist < WORM_TUNING.breachTriggerRange) {
+      if (dist < breachReach(pumpPos.x, pumpPos.z, ctx)) {
         startBreach(pumpPos.x, pumpPos.z, ctx, false)
         return
       }
@@ -1199,15 +1277,18 @@ export function createSandWorm(): SandWorm {
       const tz = huntCommitted ? huntTarget.y : playerPos.z
       // The funnel only opens once it commits: that's the warning to run
       const dist = chase(tx, tz, WORM_TUNING.huntSpeed, WORM_TUNING.huntSpeed, dt, dynamicState, particles, huntCommitted)
-      if (huntCommitted && dist < WORM_TUNING.breachTriggerRange) {
+      if (huntCommitted && dist < breachReach(tx, tz, ctx)) {
         huntCommitted = false
         startBreach(tx, tz, ctx, true)
         return
       }
     }
 
+    // Rock is solid: tunnel around outposts, never through them
+    steerAroundOutposts(dt, ctx, WORM_TUNING.outpostClearanceUnderground)
     subPos.x += Math.cos(subHeading) * subSpeed * dt
     subPos.y += Math.sin(subHeading) * subSpeed * dt
+    keepOutOfOutposts(ctx, WORM_TUNING.outpostClearanceUnderground)
     headWorldPos.set(subPos.x, sampleBaseDuneHeight(subPos.x, subPos.y) + 4.0, subPos.y)
     const boost = phase === 'approaching' || phase === 'hunting' ? 1.38 : phase === 'listening' ? 1.12 : 1.0
     updateWake(dt, boost, dynamicState, particles)
@@ -1454,26 +1535,25 @@ export function createSandWorm(): SandWorm {
     }
 
     // Steer around outpost rock (overrides the rider near the rim)
-    const o = ctx.nearestOutpost(subPos.x, subPos.y)
-    const ox = subPos.x - o.x
-    const oz = subPos.y - o.z
-    const od = Math.hypot(ox, oz)
-    const clear = o.radius + o.rampWidth + WORM_TUNING.outpostClearance
-    if (od < clear + 40) {
+    steerAroundOutposts(dt, ctx, WORM_TUNING.outpostClearance)
+    if (phase === 'diving') {
+      // Veer away from a rider who just jumped off, so the body never swings back over
+      // them. Wins over rock avoidance (the hard rock limit below still holds).
+      const px = ctx.playerPos.x - subPos.x
+      const pz = ctx.playerPos.z - subPos.y
+      const pd = Math.hypot(px, pz)
       const fx = Math.cos(subHeading)
       const fz = Math.sin(subHeading)
-      const closing = -(ox * fx + oz * fz) / Math.max(od, 0.01) // >0 when heading toward the rock
-      if (closing > -0.2) {
-        const urgency = Math.min(1, (clear + 40 - od) / 40)
-        // Turn toward whichever tangent is closer
-        const side = fx * oz - fz * ox >= 0 ? -1 : 1
-        subHeading += side * urgency * 1.6 * dt
+      if (pd < 120 && fx * px + fz * pz > -0.8 * pd) {
+        const cross = fx * pz - fz * px // > 0: the player is at a larger heading angle
+        subHeading -= Math.sign(cross) * 2.2 * (1 - pd / 120) * dt
       }
     }
 
     // 2. Advance the head and let the body follow its path
     subPos.x += Math.cos(subHeading) * subSpeed * dt
     subPos.y += Math.sin(subHeading) * subSpeed * dt
+    keepOutOfOutposts(ctx, WORM_TUNING.outpostClearance)
     const groundY = sampleBaseDuneHeight(subPos.x, subPos.y)
     headWorldPos.set(subPos.x, groundY + headDepth + bob, subPos.y)
     advanceSpine(headWorldPos)

@@ -6,6 +6,8 @@ import {
   MAX_CRATERS,
   MAX_RIPPLES,
   MAX_WAKE_POINTS,
+  TERRAIN_GRID,
+  terrainAnchor,
 } from './duneMath'
 
 export interface DesertTerrain {
@@ -19,7 +21,7 @@ export interface DesertTerrain {
   dispose: () => void
 }
 
-const GRID_SEGMENTS = 236
+const GRID_SEGMENTS = TERRAIN_GRID.segments
 
 export function createDesertTerrain(): DesertTerrain {
   // Normalized [-1, 1] x [-1, 1] plane stretched non-linearly in the vertex shader
@@ -185,7 +187,7 @@ export function createDesertTerrain(): DesertTerrain {
       vec2 stretchGrid(vec2 g) {
         // High density (~1.2m) near player, expanding smoothly to ~1550m horizon
         vec2 a = abs(g);
-        return g * (145.0 + 1405.0 * pow(a, vec2(2.65)));
+        return g * (${TERRAIN_GRID.near.toFixed(1)} + ${TERRAIN_GRID.far.toFixed(1)} * pow(a, vec2(${TERRAIN_GRID.power})));
       }
 
       void main() {
@@ -426,7 +428,7 @@ export function createDesertTerrain(): DesertTerrain {
         // Sand albedo variation: sun-bleached ridges, deeper ochre troughs, churned dark sand in wake/funnel
         float macroTint = valueNoise(p * 0.0075);
         vec3 sandBase = mix(uSandLit * 0.92, uSandLit * 1.07, macroTint);
-        sandBase = mix(sandBase, uSandCrest, crestHighlight * 0.42);
+        sandBase = mix(sandBase, uSandCrest, crestHighlight * 0.1); // faint: a bright crest line read as a white stripe
         // Subtle darkening in newly churned funnel & slip-face streaks
         sandBase = mix(sandBase, sandBase * 0.80, funnelVisual * 0.35 + leewardMask * (1.0 - slipFlow) * 0.09);
         // Bright kicked-up loose sand highlight on seismic ripples
@@ -471,7 +473,7 @@ export function createDesertTerrain(): DesertTerrain {
         }
 
         // Subtle wind-blown blowing sand veil skimming over sharp crests
-        float crestWindSheen = crestHighlight * pow(1.0 - NdotV, 2.2) * 0.22 * (0.5 + 0.5 * sin(wU * 0.35 - uTime * 2.2 + wV * 0.12));
+        float crestWindSheen = crestHighlight * pow(1.0 - NdotV, 2.2) * 0.05 * (0.5 + 0.5 * sin(wU * 0.35 - uTime * 2.2 + wV * 0.12));
 
         vec3 color = directColor + bounceColor + skyAmbient
                    + vec3(1.0, 0.88, 0.66) * (broadSpec + crestWindSheen)
@@ -516,11 +518,7 @@ export function createDesertTerrain(): DesertTerrain {
       dustOcclude: number
     ) {
       // Snap anchor to 1.25m increments so close vertices stay completely rock-solid while walking
-      const snap = 1.25
-      uniforms.uAnchor.value.set(
-        Math.round(playerPos.x / snap) * snap,
-        Math.round(playerPos.z / snap) * snap
-      )
+      uniforms.uAnchor.value.set(terrainAnchor(playerPos.x), terrainAnchor(playerPos.z))
       uniforms.uTime.value = time
       uniforms.uDustOcclude.value = dustOcclude
 

@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { WIND_DIR } from '../world/constants'
+import { MOVE_TUNING as M, WIND_DIR } from '../world/constants'
 import { sampleDuneHeight } from '../world/duneMath'
 import type { Ground } from '../world/outposts'
 import type { SandParticlePool } from '../world/particleSystem'
@@ -13,6 +13,8 @@ export interface PlayerInput {
   left: boolean
   right: boolean
   sprint: boolean
+  /** Sand walk: slow, broken sideways slides the worm can't hear */
+  sandWalk: boolean
   jump: boolean
 }
 
@@ -28,10 +30,17 @@ export interface PlayerCharacter {
   /** Standing on outpost rock: silent and out of the worm's reach */
   isOnRock: boolean
   /**
-   * 0..1 how loud the player's footsteps are on sand. Walking settles around 0.25,
-   * sprinting / sliding climbs toward 1; rock and standing still go quiet.
+   * 0..1 how loud the player's footsteps are on sand. Walking slowly creeps up past
+   * the worm's hearing; sprinting shoots up; sliding, sand walking, rock and
+   * standing still are quiet.
    */
   noise: number
+  /** Sand walking right now (quiet sideways slides) */
+  isSandWalking: boolean
+  /** 0..1 sprint stamina */
+  sprintStamina: number
+  /** Sprint ran dry: no sprinting until stamina recovers */
+  isWinded: boolean
   /** Teleport (after being swallowed) */
   respawnAt: (pos: THREE.Vector3) => void
   triggerPlantAnimation: () => void
@@ -51,6 +60,8 @@ export interface PlayerCharacter {
     particles: SandParticlePool,
     /** footX/footZ: where a foot came down (for footprints); absent for slides */
     onFootstep: (intensity: number, isSlide: boolean, isRock: boolean, footX?: number, footZ?: number) => void,
+    /** A sand-walk step slid a foot from (x0, z0) to (x1, z1) */
+    onSlideMark: (x0: number, z0: number, x1: number, z1: number) => void,
     mount: WormMountPose | null
   ) => void
   /** Swap the built-in shapes for the Blender-built, skinned rider once loaded. */
@@ -58,8 +69,7 @@ export interface PlayerCharacter {
   dispose: () => void
 }
 
-/** Per-second rates at which footstep noise rises and settles */
-const NOISE_RISE = 0.22
+/** Per-second rates at which footstep noise settles */
 const NOISE_FALL = 0.3
 const NOISE_FALL_ROCK = 0.8
 
@@ -350,8 +360,29 @@ export function createPlayerCharacter(): PlayerCharacter {
   let landingSquash = 0
   let jumpWasDown = false
   let isRiding = false
+  /** Thrown or vaulting: keep the launch momentum through the air instead of braking */
+  let isLaunched = false
   let isOnRock = false
   let noise = 0
+  // Sprint stamina
+  let sprintStamina = 1
+  let isWinded = false
+  let sprintRestTimer = 0
+  // Sand walk: irregular steps, each one a sideways slide of one foot
+  let isSandWalking = false
+  let sandStepIndex = 0
+  let sandStepT = 0
+  let sandStepDur = 0.45
+  let sandStepSide = 1
+  let sandStepStutter = false
+  let sandMarkStarted = false
+  let sandMarkX = 0
+  let sandMarkZ = 0
+  /** Repeatable 0..1 noise per step, so the rhythm is broken but not jittery */
+  const stepHash = (i: number, k: number) => {
+    const v = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453
+    return v - Math.floor(v)
+  }
 
   const _moveDir = new THREE.Vector3()
   const _slopeNormal = new THREE.Vector3()
@@ -556,13 +587,25 @@ export function createPlayerCharacter(): PlayerCharacter {
     get noise() {
       return noise
     },
+    get isSandWalking() {
+      return isSandWalking
+    },
+    get sprintStamina() {
+      return sprintStamina
+    },
+    get isWinded() {
+      return isWinded
+    },
 
     respawnAt(pos) {
       position.copy(pos)
       velocity.set(0, 0, 0)
       isGrounded = true
       isRiding = false
+      isLaunched = false
       noise = 0
+      sprintStamina = 1
+      isWinded = false
     },
 
     applyImpulse(vx, vy, vz) {
@@ -571,6 +614,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       velocity.z += vz
       if (vy > 0) {
         isGrounded = false
+        isLaunched = true
         coyoteTimer = 0
       }
     },
@@ -583,13 +627,16 @@ export function createPlayerCharacter(): PlayerCharacter {
       holsterPump.visible = visible
     },
 
-    update(dt, time, input, cameraYaw, ground, particles, onFootstep, mount) {
+    update(dt, time, input, cameraYaw, ground, particles, onFootstep, onSlideMark, mount) {
       const clampedDt = Math.min(dt, 0.05)
 
       if (mount) {
         updateRiding(time, mount)
         noise = 0
         isOnRock = false
+        isSandWalking = false
+        sprintStamina = 1
+        isWinded = false
         syncSkeleton()
         return
       }
@@ -636,12 +683,42 @@ export function createPlayerCharacter(): PlayerCharacter {
       const isDescendingSteep =
         isGrounded && slopeSteepness > 0.055 && moveAlongDownhill > 0.35
 
-      // Sand-glide when sprinting down steep slopes
-      isSliding = isDescendingSteep && (input.sprint || slopeSteepness > 0.1)
+      // Sand walk: hold it while moving on the ground
+      const wasSandWalking = isSandWalking
+      isSandWalking = input.sandWalk && hasInput && isGrounded
+      if (isSandWalking && !wasSandWalking) {
+        sandStepT = 0
+        sandStepDur = 0.4
+        sandStepStutter = false
+        sandMarkStarted = false
+      }
+
+      // Sprint runs on stamina: a few seconds, then you're winded until it recovers
+      const sprinting = input.sprint && hasInput && !isSandWalking && !isWinded && sprintStamina > 0
+      if (sprinting && isGrounded) {
+        sprintStamina = Math.max(0, sprintStamina - clampedDt / M.sprintSeconds)
+        sprintRestTimer = M.sprintRecoverDelay
+        if (sprintStamina <= 0) isWinded = true
+      } else if (!sprinting) {
+        sprintRestTimer = Math.max(0, sprintRestTimer - clampedDt)
+        if (sprintRestTimer <= 0) {
+          sprintStamina = Math.min(1, sprintStamina + clampedDt / M.sprintRecoverSeconds)
+        }
+        if (isWinded && sprintStamina >= M.windedUntil) isWinded = false
+      }
+
+      // Sand-glide when sprinting down steep slopes (very steep faces slide anyway)
+      isSliding = isDescendingSteep && !isSandWalking && (sprinting || slopeSteepness > 0.1)
 
       let targetSpeed = 0
       if (hasInput) {
-        const baseWalk = input.sprint ? SPRINT_SPEED : 7.4
+        const baseWalk = isSandWalking
+          ? M.sandWalkSpeed
+          : sprinting
+            ? SPRINT_SPEED
+            : isWinded
+              ? M.windedWalkSpeed
+              : M.walkSpeed
         // Climbing steep slip faces slows slightly; descending accelerates smoothly
         const slopeMod = isSliding
           ? 1.42 + slopeSteepness * 2.2
@@ -655,10 +732,53 @@ export function createPlayerCharacter(): PlayerCharacter {
         targetSpeed *= 0.25
       }
 
+      // Sand walk: each step slides sideways, in a broken rhythm with odd stutters
+      let targetVx = _moveDir.x * targetSpeed
+      let targetVz = _moveDir.z * targetSpeed
+      if (isSandWalking) {
+        // Sideways = the character's local +x for this move direction
+        const perpX = _moveDir.z
+        const perpZ = -_moveDir.x
+        sandStepT += clampedDt
+        const u = Math.min(1, sandStepT / sandStepDur)
+        if (!sandStepStutter && !sandMarkStarted && u >= 0.3) {
+          // The foot plants and starts to slide
+          sandMarkStarted = true
+          sandMarkX = position.x + perpX * sandStepSide * 0.16
+          sandMarkZ = position.z + perpZ * sandStepSide * 0.16
+        }
+        if (sandStepT >= sandStepDur) {
+          if (sandMarkStarted) {
+            onSlideMark(
+              sandMarkX,
+              sandMarkZ,
+              position.x + perpX * sandStepSide * 0.34,
+              position.z + perpZ * sandStepSide * 0.34
+            )
+            onFootstep(0.1, true, isOnRock)
+          }
+          sandStepIndex++
+          sandStepT = 0
+          sandMarkStarted = false
+          sandStepDur = 0.34 + stepHash(sandStepIndex, 1) * 0.32
+          sandStepStutter = stepHash(sandStepIndex, 2) < 0.14
+          if (sandStepStutter) sandStepDur *= 0.6
+          // Usually alternate feet, sometimes slide the same way twice
+          if (stepHash(sandStepIndex, 3) > 0.22) sandStepSide = -sandStepSide
+        }
+        const env = Math.sin(Math.PI * Math.min(1, sandStepT / sandStepDur))
+        if (sandStepStutter) {
+          targetVx *= 0.3
+          targetVz *= 0.3
+        } else {
+          const lateral = sandStepSide * M.sandWalkLateral * env
+          targetVx += perpX * lateral
+          targetVz += perpZ * lateral
+        }
+      }
+
       // Smooth horizontal velocity acceleration / sand friction
-      const targetVx = _moveDir.x * targetSpeed
-      const targetVz = _moveDir.z * targetSpeed
-      const accel = isGrounded ? (hasInput ? 11.5 : 8.5) : 3.8
+      const accel = isGrounded ? (hasInput ? 11.5 : 8.5) : isLaunched ? 0.3 : 3.8
       const blend = 1.0 - Math.exp(-accel * clampedDt)
       velocity.x += (targetVx - velocity.x) * blend
       velocity.z += (targetVz - velocity.z) * blend
@@ -742,6 +862,7 @@ export function createPlayerCharacter(): PlayerCharacter {
         position.y = groundY
         velocity.y = 0
         isGrounded = true
+        isLaunched = false
       } else if (position.y > groundY + 0.35) {
         isGrounded = false
       }
@@ -752,19 +873,35 @@ export function createPlayerCharacter(): PlayerCharacter {
       isOnRock = ground.isRock(position.x, position.z)
       const groundSpeed = Math.hypot(velocity.x, velocity.z)
       let noiseTarget = 0
+      let noiseRise: number = M.walkNoiseRise
       if (!isOnRock && isGrounded) {
-        if (isSliding) noiseTarget = 1
-        else if (groundSpeed > 9.5) noiseTarget = 0.95 // sprinting
-        else if (groundSpeed > 0.5) noiseTarget = 0.25 // walking
+        if (isSliding) {
+          noiseTarget = M.glideNoise // gliding down sand is soft
+        } else if (groundSpeed > 9.5) {
+          noiseTarget = M.loudNoise // sprinting
+          noiseRise = M.loudNoiseRise
+        } else if (isSandWalking) {
+          noiseTarget = M.sandWalkNoise
+        } else if (groundSpeed > 0.5) {
+          noiseTarget = M.walkNoise // plain walking creeps past the worm's hearing
+        }
       } else if (!isOnRock) {
         noiseTarget = noise // airborne: holds until landing
       }
-      const noiseRate = noiseTarget > noise ? NOISE_RISE : isOnRock ? NOISE_FALL_ROCK : NOISE_FALL
+      const noiseRate = noiseTarget > noise ? noiseRise : isOnRock ? NOISE_FALL_ROCK : NOISE_FALL
       noise += Math.max(-noiseRate * clampedDt, Math.min(noiseRate * clampedDt, noiseTarget - noise))
 
       // 4. Smooth character yaw facing velocity direction
       const horizSpeed = Math.hypot(velocity.x, velocity.z)
-      if (horizSpeed > 0.45) {
+      if (isSandWalking) {
+        // Body turned toward the sliding foot, travelling the way you steer
+        const env = Math.sin(Math.PI * Math.min(1, sandStepT / sandStepDur))
+        const targetYaw = Math.atan2(_moveDir.x, _moveDir.z) - sandStepSide * 0.45 * env
+        let deltaYaw = targetYaw - facingYaw
+        while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2
+        while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2
+        facingYaw += deltaYaw * (1.0 - Math.exp(-9.0 * clampedDt))
+      } else if (horizSpeed > 0.45) {
         const targetYaw = Math.atan2(velocity.x, velocity.z)
         let deltaYaw = targetYaw - facingYaw
         while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2
@@ -777,7 +914,7 @@ export function createPlayerCharacter(): PlayerCharacter {
 
       // 5. Expressive procedural character animation
       const speedNorm = Math.min(horizSpeed / 12.5, 1.35)
-      if (isGrounded && horizSpeed > 0.35 && !isSliding) {
+      if (isGrounded && horizSpeed > 0.35 && !isSliding && !isSandWalking) {
         stridePhase += horizSpeed * clampedDt * 1.35
         const stepHalf = Math.floor(stridePhase / Math.PI)
         if (stepHalf !== lastStepHalf) {
@@ -836,6 +973,9 @@ export function createPlayerCharacter(): PlayerCharacter {
           ? Math.sin((plantAnimTimer / 0.65) * Math.PI) * 0.36
           : 0
 
+      leftLeg.hipPivot.rotation.z = 0
+      rightLeg.hipPivot.rotation.z = 0
+
       if (!isGrounded) {
         // Mid-air athletic leap pose
         hips.position.y = 0.94
@@ -863,6 +1003,27 @@ export function createPlayerCharacter(): PlayerCharacter {
         rightArm.shoulder.rotation.x = -0.25
         leftArm.elbow.rotation.x = -0.3
         rightArm.elbow.rotation.x = -0.3
+      } else if (isSandWalking) {
+        // Low crouch; one leg sweeps out sideways and drags back, arms out for balance
+        const u = Math.min(1, sandStepT / sandStepDur)
+        const env = sandStepStutter ? 0 : Math.sin(Math.PI * u)
+        const lead = sandStepSide > 0 ? rightLeg : leftLeg
+        const trail = sandStepSide > 0 ? leftLeg : rightLeg
+        hips.position.y = 0.84 - env * 0.06 - plantCrouch
+        torso.rotation.x = 0.26 + plantCrouch * 1.1
+        torso.rotation.z = -sandStepSide * 0.12 * env
+        lead.hipPivot.rotation.z = sandStepSide * 0.5 * env
+        lead.hipPivot.rotation.x = -0.1
+        lead.kneePivot.rotation.x = 0.15 + (1 - env) * 0.25
+        trail.hipPivot.rotation.z = sandStepSide * 0.08 * env
+        trail.hipPivot.rotation.x = -0.32
+        trail.kneePivot.rotation.x = 0.62
+        leftArm.shoulder.rotation.z = 0.45 + (sandStepSide < 0 ? env * 0.25 : 0)
+        rightArm.shoulder.rotation.z = -0.45 - (sandStepSide > 0 ? env * 0.25 : 0)
+        leftArm.shoulder.rotation.x = -0.2
+        rightArm.shoulder.rotation.x = -0.2
+        leftArm.elbow.rotation.x = -0.4
+        rightArm.elbow.rotation.x = -0.4
       } else {
         // Grounded walk / sprint / idle cycle
         const strideAmp = Math.min(speedNorm, 1.0) * 0.78

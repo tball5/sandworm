@@ -23,7 +23,7 @@ export type PrimaryActionKind =
   | 'retrieve_pump'
   | 'relocate_pump'
   | 'plant_pump'
-  | 'no_sand' // standing on rock: the pump needs open sand
+  | 'no_sand' // on rock, or too close to it: the pump needs open sand
   | 'locked' // pump is thumping but the worm is above ground
 
 export interface PrimaryAction {
@@ -48,6 +48,10 @@ export interface HudSnapshot {
   gripBearingDeg: number
   /** 0..1 footstep noise, and the level at which the worm hears you */
   noise: number
+  /** 0..1 sprint stamina, and whether it ran dry */
+  sprintStamina: number
+  isWinded: boolean
+  isSandWalking: boolean
   hearNoise: number
   isOnRock: boolean
   huntCommitted: boolean
@@ -184,6 +188,7 @@ export function createDesertWorld(
     left: false,
     right: false,
     sprint: false,
+    sandWalk: false,
     jump: false,
   }
 
@@ -220,6 +225,7 @@ export function createDesertWorld(
     input.left = false
     input.right = false
     input.sprint = false
+    input.sandWalk = false
     input.jump = false
     focusWormHeld = false
     isDragging = false
@@ -234,16 +240,20 @@ export function createDesertWorld(
     if (tele.canMount) return { kind: 'mount', label: 'Hook on', key: 'E' }
     // Mashing E on the way to a stunned worm must not plant a pump
     if (tele.phase === 'stunned') return { kind: 'reach_grip', label: 'Sprint to a glowing grip', key: '' }
+    const fx = player.position.x + Math.sin(player.facingYaw) * PUMP_PLANT_OFFSET
+    const fz = player.position.z + Math.cos(player.facingYaw) * PUMP_PLANT_OFFSET
+    // Open sand only, and well out from the rock so the worm has room to come for it
+    const o = nearestOutpost(fx, fz)
+    const tooClose = Math.ceil(o.radius + o.rampWidth + WORM_TUNING.pumpRockClearance - Math.hypot(fx - o.x, fz - o.z))
     if (sandPump.status === 'active') {
       if (tele.isAboveGround) return { kind: 'locked', label: 'Pump thumping', key: '' }
       const dist = Math.round(player.position.distanceTo(sandPump.position))
-      return dist < PUMP_RETRIEVE_RANGE
-        ? { kind: 'retrieve_pump', label: `Retrieve pump (${dist}m)`, key: 'E' }
-        : { kind: 'relocate_pump', label: `Move pump here (${dist}m)`, key: 'E' }
+      if (dist < PUMP_RETRIEVE_RANGE) return { kind: 'retrieve_pump', label: `Retrieve pump (${dist}m)`, key: 'E' }
+      if (tooClose > 0) return { kind: 'no_sand', label: `Too close to rock · move ${tooClose}m out`, key: '' }
+      return { kind: 'relocate_pump', label: `Move pump here (${dist}m)`, key: 'E' }
     }
-    const fx = player.position.x + Math.sin(player.facingYaw) * PUMP_PLANT_OFFSET
-    const fz = player.position.z + Math.cos(player.facingYaw) * PUMP_PLANT_OFFSET
     if (player.isOnRock || ground.isRock(fx, fz)) return { kind: 'no_sand', label: 'Step onto sand to plant the pump', key: '' }
+    if (tooClose > 0) return { kind: 'no_sand', label: `Too close to rock · move ${tooClose}m out`, key: '' }
     if (sandPump.status === 'buried') return { kind: 'plant_pump', label: 'Pump buried · Plant new', key: 'E' }
     return { kind: 'plant_pump', label: 'Plant sand pump', key: 'E' }
   }
@@ -333,6 +343,9 @@ export function createDesertWorld(
       case 'ShiftLeft':
       case 'ShiftRight':
         input.sprint = down
+        return true
+      case 'KeyC':
+        input.sandWalk = down
         return true
     }
     return false
@@ -551,14 +564,15 @@ export function createDesertWorld(
     // First-time tips
     if (experienceStarted) {
       if (!player.isOnRock && !riding) {
-        tip('sand', 'Sand walk: on sand, walk — don’t sprint. Running, sliding and hard landings are loud. Watch the Footsteps meter.', 7)
+        tip('sand', 'On sand the worm hears you. Walking gets loud after a few seconds; sprinting much faster. Hold C to sand walk: slow sideways slides it can’t hear.', 8)
       }
       if (tele.phase === 'hunting') {
-        tip('hunted', 'It heard you! Stop running, or get to rock. If a funnel opens under you, sprint out of it.', 6)
+        tip('hunted', 'It heard you! Sand walk (hold C) to go quiet, or get to rock. If a funnel opens under you, sprint out of it.', 6)
       }
     }
 
-    // 2. Player
+    // 2. Player (stood on the sand mesh as drawn this frame)
+    ground.setAnchor(player.position.x, player.position.z)
     player.update(
       dt,
       elapsed,
@@ -580,8 +594,11 @@ export function createDesertWorld(
           printStride = 0
         }
       },
+      (x0, z0, x1, z1) => footprints.addSlide(x0, z0, x1, z1, ground, elapsed),
       riding ? _mountPose : null
     )
+
+    ground.setAnchor(player.position.x, player.position.z)
 
     // 3. Pump
     sandPump.update(dt, elapsed, dynamicState, particles, (pumpPos, strength) => {
@@ -651,7 +668,7 @@ export function createDesertWorld(
       lastPrintX = player.position.x
       lastPrintZ = player.position.z
       const moved = Math.hypot(dx, dz)
-      if (!riding && player.isGrounded && !player.isSliding && moved < 3) {
+      if (!riding && player.isGrounded && !player.isSliding && !player.isSandWalking && moved < 3) {
         printStride += moved
         const stride = player.speed > 9 ? 1.15 : 0.78
         if (printStride >= stride) {
@@ -709,6 +726,9 @@ export function createDesertWorld(
         gripDistance: Number.isFinite(tele.gripDistance) ? Math.round(tele.gripDistance) : -1,
         gripBearingDeg,
         noise: player.noise,
+        sprintStamina: player.sprintStamina,
+        isWinded: player.isWinded,
+        isSandWalking: player.isSandWalking,
         hearNoise: WORM_TUNING.hearNoise,
         isOnRock: player.isOnRock,
         huntCommitted: tele.huntCommitted,
