@@ -59,6 +59,10 @@ export interface WormMountPose {
   position: THREE.Vector3
   forward: THREE.Vector3
   velocity: THREE.Vector3
+  /** -1..1 how hard the rider is turning the worm (right positive), smoothed */
+  turn: number
+  /** Where the rider's lines hook into the worm, a little ahead of the seat */
+  anchor: THREE.Vector3
 }
 
 export interface WormCallbacks {
@@ -1654,6 +1658,10 @@ export function createSandWorm(): SandWorm {
       if (out.forward.lengthSq() < 1e-6) out.forward.set(Math.cos(subHeading), 0, Math.sin(subHeading))
       out.forward.normalize()
       out.velocity.copy(out.forward).multiplyScalar(subSpeed)
+      out.turn = phase === 'ridden' ? smoothSteer : 0
+      const ai = Math.max(0, i - 2)
+      const ap = segments[ai].position
+      out.anchor.set(ap.x, ap.y + segmentRadii[ai] * 0.95, ap.z)
     },
 
     update(dt, time, ctx) {

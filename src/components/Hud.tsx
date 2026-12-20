@@ -1,84 +1,73 @@
-import {
-  ArrowUp,
-  Compass,
-  Eye,
-  HelpCircle,
-  Radio,
-  Volume2,
-  VolumeX,
-  Wind,
-} from "lucide-react";
-import { useRef, useState } from "react";
-import type { WormPhase } from "../entities/sandWorm";
-import type { PlayerInput } from "../player/character";
-import { RIDE_TUNING } from "../world/constants";
-import type { HudSnapshot } from "../world/desertWorld";
+import { ArrowUp, Compass, Eye, HelpCircle, Radio, Volume2, VolumeX, Wind } from 'lucide-react'
+import { useRef, useState } from 'react'
+import type { WormPhase } from '../entities/sandWorm'
+import type { PlayerInput } from '../player/character'
+import { RIDE_TUNING } from '../world/constants'
+import type { HudSnapshot } from '../world/desertWorld'
 
 const PHASE_LABELS: Record<WormPhase, string> = {
-  patrol: "Subterranean patrol",
-  listening: "Listening to the pump",
-  approaching: "Coming for the pump",
-  hunting: "Hunting you",
-  breaching: "Leviathan breaching",
-  submerging: "Submerging",
-  stunned: "Stunned on the surface",
-  ridden: "Riding the worm",
-  diving: "Diving",
-};
+  patrol: 'Subterranean patrol',
+  listening: 'Listening to the pump',
+  approaching: 'Coming for the pump',
+  hunting: 'Hunting you',
+  breaching: 'Leviathan breaching',
+  submerging: 'Submerging',
+  stunned: 'Stunned on the surface',
+  ridden: 'Riding the worm',
+  diving: 'Diving',
+}
 
 interface HudProps {
-  started: boolean;
-  hud: HudSnapshot;
-  onStart: () => void;
-  onPrimaryAction: () => void;
-  onToggleMute: () => void;
-  onFocusWorm: () => void;
-  onVirtualInput: (partial: Partial<PlayerInput>) => void;
+  started: boolean
+  hud: HudSnapshot
+  onStart: () => void
+  onPrimaryAction: () => void
+  onToggleMute: () => void
+  onFocusWorm: () => void
+  onVirtualInput: (partial: Partial<PlayerInput>) => void
 }
 
 const touchButton =
-  "flex h-12 w-12 touch-none items-center justify-center rounded-full border border-[#f5d8a8]/25 bg-[#18100a]/60 text-[8px] leading-tight font-medium tracking-wider text-[#f4dfc0] uppercase backdrop-blur-md select-none active:bg-[#e5a858]/35";
+  'flex h-12 w-12 touch-none items-center justify-center rounded-full border border-[#f5d8a8]/25 bg-[#18100a]/60 text-[8px] leading-tight font-medium tracking-wider text-[#f4dfc0] uppercase backdrop-blur-md select-none active:bg-[#e5a858]/35'
 
 /** Thumb stick: drag from the middle; reports x (right) and y (up), each -1..1. */
 function Joystick({ onChange }: { onChange: (x: number, y: number) => void }) {
-  const baseRef = useRef<HTMLDivElement>(null);
-  const knobRef = useRef<HTMLDivElement>(null);
-  const pointerId = useRef<number | null>(null);
-  const RANGE = 38;
+  const baseRef = useRef<HTMLDivElement>(null)
+  const knobRef = useRef<HTMLDivElement>(null)
+  const pointerId = useRef<number | null>(null)
+  const RANGE = 38
   const move = (clientX: number, clientY: number) => {
-    const base = baseRef.current;
-    if (!base) return;
-    const rect = base.getBoundingClientRect();
-    let dx = clientX - (rect.left + rect.width / 2);
-    let dy = clientY - (rect.top + rect.height / 2);
-    const len = Math.hypot(dx, dy);
+    const base = baseRef.current
+    if (!base) return
+    const rect = base.getBoundingClientRect()
+    let dx = clientX - (rect.left + rect.width / 2)
+    let dy = clientY - (rect.top + rect.height / 2)
+    const len = Math.hypot(dx, dy)
     if (len > RANGE) {
-      dx *= RANGE / len;
-      dy *= RANGE / len;
+      dx *= RANGE / len
+      dy *= RANGE / len
     }
     // Moved directly (not through React state) so dragging doesn't re-render the HUD
-    if (knobRef.current)
-      knobRef.current.style.transform = `translate(${dx}px, ${dy}px)`;
-    onChange(dx / RANGE, -dy / RANGE);
-  };
+    if (knobRef.current) knobRef.current.style.transform = `translate(${dx}px, ${dy}px)`
+    onChange(dx / RANGE, -dy / RANGE)
+  }
   const release = (e: React.PointerEvent) => {
-    if (e.pointerId !== pointerId.current) return;
-    pointerId.current = null;
-    if (knobRef.current)
-      knobRef.current.style.transform = "translate(0px, 0px)";
-    onChange(0, 0);
-  };
+    if (e.pointerId !== pointerId.current) return
+    pointerId.current = null
+    if (knobRef.current) knobRef.current.style.transform = 'translate(0px, 0px)'
+    onChange(0, 0)
+  }
   return (
     <div
       ref={baseRef}
       onPointerDown={(e) => {
-        if (pointerId.current !== null) return;
-        pointerId.current = e.pointerId;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        move(e.clientX, e.clientY);
+        if (pointerId.current !== null) return
+        pointerId.current = e.pointerId
+        e.currentTarget.setPointerCapture(e.pointerId)
+        move(e.clientX, e.clientY)
       }}
       onPointerMove={(e) => {
-        if (e.pointerId === pointerId.current) move(e.clientX, e.clientY);
+        if (e.pointerId === pointerId.current) move(e.clientX, e.clientY)
       }}
       onPointerUp={release}
       onPointerCancel={release}
@@ -90,7 +79,7 @@ function Joystick({ onChange }: { onChange: (x: number, y: number) => void }) {
         className="h-12 w-12 rounded-full border border-[#ffd9a0]/50 bg-[#e5a858]/35 shadow-[0_0_18px_rgba(229,168,88,0.35)]"
       />
     </div>
-  );
+  )
 }
 
 export function Hud({
@@ -102,31 +91,29 @@ export function Hud({
   onFocusWorm,
   onVirtualInput,
 }: HudProps) {
-  const [showControls, setShowControls] = useState(false);
-  const [touchSandWalk, setTouchSandWalk] = useState(false);
+  const [showControls, setShowControls] = useState(false)
+  const [touchSandWalk, setTouchSandWalk] = useState(false)
   // Touch screens get touch wording in the help and prompts
-  const [isTouch] = useState(
-    () => window.matchMedia?.("(pointer: coarse)").matches ?? false,
-  );
+  const [isTouch] = useState(() => window.matchMedia?.('(pointer: coarse)').matches ?? false)
 
-  const phaseLabel = PHASE_LABELS[hud.wormPhase];
+  const phaseLabel = PHASE_LABELS[hud.wormPhase]
   const isAlert =
-    hud.wormPhase === "approaching" ||
-    hud.wormPhase === "hunting" ||
-    hud.wormPhase === "breaching" ||
-    hud.wormPhase === "stunned";
-  const noisePercent = Math.round(hud.noise * 100);
-  const isLoud = !hud.isOnRock && hud.noise >= hud.hearNoise;
-  const canHook = hud.action.kind === "mount";
-  const isRiding = hud.wormPhase === "ridden";
-  const ridePercent = Math.round(hud.rideEnergy * 100);
-  const rideLow = hud.rideEnergy < RIDE_TUNING.warnThreshold;
+    hud.wormPhase === 'approaching' ||
+    hud.wormPhase === 'hunting' ||
+    hud.wormPhase === 'breaching' ||
+    hud.wormPhase === 'stunned'
+  const noisePercent = Math.round(hud.noise * 100)
+  const isLoud = !hud.isOnRock && hud.noise >= hud.hearNoise
+  const canHook = hud.action.kind === 'mount'
+  const isRiding = hud.wormPhase === 'ridden'
+  const ridePercent = Math.round(hud.rideEnergy * 100)
+  const rideLow = hud.rideEnergy < RIDE_TUNING.warnThreshold
 
-  const tremorPercent = Math.min(100, Math.round(hud.tremorIntensity * 100));
+  const tremorPercent = Math.min(100, Math.round(hud.tremorIntensity * 100))
 
   // Map relative bearing (-180..180) onto a sleek horizontal radar bar (-90..90 clamped)
-  const clampedBearing = Math.max(-85, Math.min(85, hud.wormBearingDeg));
-  const radarPosPercent = 50 + (clampedBearing / 85) * 44;
+  const clampedBearing = Math.max(-85, Math.min(85, hud.wormBearingDeg))
+  const radarPosPercent = 50 + (clampedBearing / 85) * 44
 
   if (!started) {
     return (
@@ -144,10 +131,9 @@ export function Hud({
             DUNEFALL
           </h1>
           <p className="mt-4 max-w-md text-sm leading-relaxed tracking-wide text-[#f0dec0]/85 drop-shadow sm:text-base">
-            Roam an endless wind-carved dune sea. Plant the sand pump to summon
-            the leviathan from below — survive the breach, and it&apos;s yours
-            to ride. Walk softly on the sand: it hears running feet. Rock
-            outposts are safe.
+            Roam an endless wind-carved dune sea. Plant the sand pump to summon the leviathan from
+            below — survive the breach, and it&apos;s yours to ride. Walk softly on the sand: it
+            hears running feet. Rock outposts are safe.
           </p>
 
           <button
@@ -187,18 +173,15 @@ export function Hud({
             </span>
             <span className="opacity-35">•</span>
             <span>
-              <strong className="text-[#ffd392]">SHIFT</strong> Sprint (short,
-              loud)
+              <strong className="text-[#ffd392]">SHIFT</strong> Sprint (short, loud)
             </span>
             <span className="opacity-35">•</span>
             <span>
-              <strong className="text-[#ffd392]">HOLD C</strong> Sand walk
-              (quiet)
+              <strong className="text-[#ffd392]">HOLD C</strong> Sand walk (quiet)
             </span>
             <span className="opacity-35">•</span>
             <span>
-              <strong className="text-[#ffd392]">DRAG / DBL-CLICK</strong> Orbit
-              Camera
+              <strong className="text-[#ffd392]">DRAG / DBL-CLICK</strong> Orbit Camera
             </span>
             <span className="opacity-35">•</span>
             <span>
@@ -210,13 +193,12 @@ export function Hud({
             </span>
             <span className="opacity-35">•</span>
             <span>
-              <strong className="text-[#ffd392]">E</strong> Hook On (stunned
-              worm)
+              <strong className="text-[#ffd392]">E</strong> Hook On (stunned worm)
             </span>
           </div>
         )}
       </div>
-    );
+    )
   }
 
   return (
@@ -234,14 +216,12 @@ export function Hud({
             <div className="flex min-w-0 items-center gap-2">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
-                  isAlert
-                    ? "animate-ping bg-[#ff7e33]"
-                    : "animate-pulse-slow bg-[#e6b36a]"
+                  isAlert ? 'animate-ping bg-[#ff7e33]' : 'animate-pulse-slow bg-[#e6b36a]'
                 }`}
               />
               <span
                 className={`truncate text-[10px] font-semibold tracking-[0.22em] uppercase pointer-coarse:text-[8.5px] pointer-coarse:tracking-[0.12em] ${
-                  isAlert ? "text-[#ffb473]" : "text-[#e8cfa5]/85"
+                  isAlert ? 'text-[#ffb473]' : 'text-[#e8cfa5]/85'
                 }`}
               >
                 {phaseLabel}
@@ -259,11 +239,7 @@ export function Hud({
               className="absolute top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 transition-all duration-75"
               style={{ left: `${radarPosPercent}%` }}
             >
-              <Compass
-                className={`h-3.5 w-3.5 ${
-                  isAlert ? "text-[#ff9447]" : "text-[#ecc180]"
-                }`}
-              />
+              <Compass className={`h-3.5 w-3.5 ${isAlert ? 'text-[#ff9447]' : 'text-[#ecc180]'}`} />
             </div>
           </div>
 
@@ -277,8 +253,8 @@ export function Hud({
                 <div
                   className={`h-full rounded-full transition-all duration-100 ${
                     rideLow
-                      ? "animate-pulse bg-gradient-to-r from-[#e5452b] to-[#ff7a2b]"
-                      : "bg-gradient-to-r from-[#b58148] to-[#f1bc70]"
+                      ? 'animate-pulse bg-gradient-to-r from-[#e5452b] to-[#ff7a2b]'
+                      : 'bg-gradient-to-r from-[#b58148] to-[#f1bc70]'
                   }`}
                   style={{ width: `${Math.max(2, ridePercent)}%` }}
                 />
@@ -293,8 +269,8 @@ export function Hud({
                 <div
                   className={`h-full rounded-full transition-all duration-100 ${
                     tremorPercent > 65
-                      ? "bg-gradient-to-r from-[#e59245] to-[#ff5e2b]"
-                      : "bg-gradient-to-r from-[#b58148] to-[#f1bc70]"
+                      ? 'bg-gradient-to-r from-[#e59245] to-[#ff5e2b]'
+                      : 'bg-gradient-to-r from-[#b58148] to-[#f1bc70]'
                   }`}
                   style={{ width: `${Math.max(4, tremorPercent)}%` }}
                 />
@@ -313,8 +289,8 @@ export function Hud({
                 <div
                   className={`h-full rounded-full transition-all duration-100 ${
                     isLoud
-                      ? "bg-gradient-to-r from-[#e5452b] to-[#ff7a2b]"
-                      : "bg-gradient-to-r from-[#7f9a8a] to-[#d8c89a]"
+                      ? 'bg-gradient-to-r from-[#e5452b] to-[#ff7a2b]'
+                      : 'bg-gradient-to-r from-[#7f9a8a] to-[#d8c89a]'
                   }`}
                   style={{ width: `${Math.max(2, noisePercent)}%` }}
                 />
@@ -326,10 +302,10 @@ export function Hud({
               </div>
               <span
                 className={`w-12 text-right text-[9px] tracking-[0.14em] uppercase pointer-coarse:w-9 pointer-coarse:text-[7.5px] ${
-                  isLoud ? "text-[#ff9a6b]" : "text-[#d9bfa0]/70"
+                  isLoud ? 'text-[#ff9a6b]' : 'text-[#d9bfa0]/70'
                 }`}
               >
-                {hud.isOnRock ? "Rock" : isLoud ? "Loud" : "Quiet"}
+                {hud.isOnRock ? 'Rock' : isLoud ? 'Loud' : 'Quiet'}
               </span>
             </div>
           )}
@@ -343,19 +319,17 @@ export function Hud({
               <div className="relative h-1 flex-1 overflow-hidden rounded-full bg-[#362518]/80">
                 <div
                   className={`h-full rounded-full transition-all duration-100 ${
-                    hud.isWinded
-                      ? "bg-[#9a6a4a]"
-                      : "bg-gradient-to-r from-[#c9a46a] to-[#f3d79c]"
+                    hud.isWinded ? 'bg-[#9a6a4a]' : 'bg-gradient-to-r from-[#c9a46a] to-[#f3d79c]'
                   }`}
                   style={{ width: `${Math.round(hud.sprintStamina * 100)}%` }}
                 />
               </div>
               <span
                 className={`w-12 text-right text-[9px] tracking-[0.14em] uppercase pointer-coarse:w-9 pointer-coarse:text-[7.5px] ${
-                  hud.isWinded ? "text-[#ff9a6b]" : "text-[#d9bfa0]/70"
+                  hud.isWinded ? 'text-[#ff9a6b]' : 'text-[#d9bfa0]/70'
                 }`}
               >
-                {hud.isWinded ? "Winded" : "Breath"}
+                {hud.isWinded ? 'Winded' : 'Breath'}
               </span>
             </div>
           )}
@@ -407,7 +381,7 @@ export function Hud({
             onClick={() => setShowControls((v) => !v)}
             title="Controls"
             className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border bg-[#18100a]/55 pointer-coarse:h-8 pointer-coarse:w-8 text-[#f0dab6] backdrop-blur-md transition hover:border-[#f5c782]/50 ${
-              showControls ? "border-[#f5c782]/60" : "border-[#f5d8a8]/20"
+              showControls ? 'border-[#f5c782]/60' : 'border-[#f5d8a8]/20'
             }`}
           >
             <HelpCircle className="h-4 w-4" />
@@ -425,70 +399,60 @@ export function Hud({
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Move across dunes</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "JOYSTICK" : "W A S D"}
+                {isTouch ? 'JOYSTICK' : 'W A S D'}
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#d6be9c]/75">
-                Sprint (a few seconds) / Slip-face glide
-              </span>
-              <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "RUN" : "SHIFT"}
-              </span>
+              <span className="text-[#d6be9c]/75">Sprint (a few seconds) / Slip-face glide</span>
+              <span className="shrink-0 font-mono text-[#ffe0ad]">{isTouch ? 'RUN' : 'SHIFT'}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Sand walk (quiet)</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "SAND WALK" : "HOLD C"}
+                {isTouch ? 'SAND WALK' : 'HOLD C'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Leap over crests</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "JUMP" : "SPACE"}
+                {isTouch ? 'JUMP' : 'SPACE'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Orbit camera</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "DRAG VIEW" : "DRAG / DBL-CLICK"}
+                {isTouch ? 'DRAG VIEW' : 'DRAG / DBL-CLICK'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Zoom distance</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "PINCH" : "SCROLL"}
+                {isTouch ? 'PINCH' : 'SCROLL'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Plant / Move Sand Pump</span>
-              <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "BUTTON" : "E"}
-              </span>
+              <span className="shrink-0 font-mono text-[#ffe0ad]">{isTouch ? 'BUTTON' : 'E'}</span>
             </div>
             <div className="mt-3 mb-1 text-[10px] font-semibold tracking-[0.24em] text-[#e6b36a] uppercase">
               Sand walk
             </div>
             {isTouch ? (
               <p className="text-[10.5px] leading-snug text-[#d6be9c]/80">
-                Walking fills the{" "}
-                <strong className="text-[#ffe0ad]">Footsteps</strong> meter;
-                past the tick the worm hunts you. Tap{" "}
-                <strong className="text-[#ffe0ad]">Sand walk</strong> for quiet
-                sideways slides, or glide down steep faces. Run lasts a few
-                seconds. Rock is safe.
+                Walking fills the <strong className="text-[#ffe0ad]">Footsteps</strong> meter; past
+                the tick the worm hunts you. Tap{' '}
+                <strong className="text-[#ffe0ad]">Sand walk</strong> for quiet sideways slides, or
+                glide down steep faces. Run lasts a few seconds. Rock is safe.
               </p>
             ) : (
               <p className="text-[11px] leading-relaxed text-[#d6be9c]/80">
-                On sand the worm hears footsteps. Plain walking fills the{" "}
-                <strong className="text-[#ffe0ad]">Footsteps</strong> meter in a
-                few seconds; sprinting and hard landings fill it fast. Past the
-                tick it hunts you. Gliding down a steep dune face is soft. Hold{" "}
-                <strong className="text-[#ffe0ad]">C</strong> to sand walk:
-                slow, broken sideways slides that leave drag marks and that it
-                can&apos;t hear. Sprint only lasts a few seconds, then
-                you&apos;re winded until your breath comes back. If a funnel
-                opens under you, sprint out of it. Rock is silent and safe.
+                On sand the worm hears footsteps. Plain walking fills the{' '}
+                <strong className="text-[#ffe0ad]">Footsteps</strong> meter in a few seconds;
+                sprinting and hard landings fill it fast. Past the tick it hunts you. Gliding down a
+                steep dune face is soft. Hold <strong className="text-[#ffe0ad]">C</strong> to sand
+                walk: slow, broken sideways slides that leave drag marks and that it can&apos;t
+                hear. Sprint only lasts a few seconds, then you&apos;re winded until your breath
+                comes back. If a funnel opens under you, sprint out of it. Rock is silent and safe.
               </p>
             )}
             <div className="mt-3 mb-1 text-[10px] font-semibold tracking-[0.24em] text-[#e6b36a] uppercase">
@@ -496,44 +460,48 @@ export function Hud({
             </div>
             <p className="mb-1.5 text-[11px] leading-relaxed text-[#d6be9c]/80 pointer-coarse:text-[10.5px] pointer-coarse:leading-snug">
               {isTouch
-                ? "After a breach the worm comes up stunned. Run to a glowing grip on its side and tap Hook on."
-                : "After a breach the worm resurfaces stunned and can\u2019t hunt you, so sprint. Come in from the side (not the head) to a glowing grip; press E when the big prompt appears."}
+                ? 'After a breach the worm comes up stunned. Run to a glowing grip on its side and tap Hook on.'
+                : 'After a breach the worm resurfaces stunned and can\u2019t hunt you, so sprint. Come in from the side (not the head) to a glowing grip; press E when the big prompt appears.'}
             </p>
             <div className="flex justify-between">
-              <span className="text-[#d6be9c]/75">
-                Hook onto a stunned worm
-              </span>
-              <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "BUTTON" : "E"}
-              </span>
+              <span className="text-[#d6be9c]/75">Hook onto a stunned worm</span>
+              <span className="shrink-0 font-mono text-[#ffe0ad]">{isTouch ? 'BUTTON' : 'E'}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Steer / spur / rein</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "JOYSTICK" : "A D / W / S"}
+                {isTouch ? 'JOYSTICK' : 'A D / W / S'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">
-                {isTouch
-                  ? "Jump off the side"
-                  : "Jump off the side (hold A for left)"}
+                Jump off &amp; pull the chute
               </span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "BUTTON" : "SPACE"}
+                {isTouch ? 'BUTTON' : 'SPACE'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#d6be9c]/75">Steer / dive / flare the chute</span>
+              <span className="shrink-0 font-mono text-[#ffe0ad]">
+                {isTouch ? 'JOYSTICK' : 'A D / W / S'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#d6be9c]/75">Cut the chute away</span>
+              <span className="shrink-0 font-mono text-[#ffe0ad]">
+                {isTouch ? 'JUMP' : 'SPACE'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Track Sand Worm</span>
               <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "EYE" : "HOLD F"}
+                {isTouch ? 'EYE' : 'HOLD F'}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#d6be9c]/75">Mute Audio</span>
-              <span className="shrink-0 font-mono text-[#ffe0ad]">
-                {isTouch ? "SPEAKER" : "M"}
-              </span>
+              <span className="shrink-0 font-mono text-[#ffe0ad]">{isTouch ? 'SPEAKER' : 'M'}</span>
             </div>
           </div>
         </div>
@@ -552,10 +520,10 @@ export function Hud({
         <div className="pointer-events-none fixed top-[64%] left-1/2 z-30 -translate-x-1/2 -translate-y-1/2">
           <div className="animate-pulse rounded-2xl border-2 border-[#ffd27a]/80 bg-[#3a2309]/75 px-8 py-4 text-center shadow-[0_0_50px_rgba(255,200,100,0.45)] backdrop-blur-md">
             <div className="text-2xl font-semibold tracking-[0.3em] text-[#fff3d6] pointer-coarse:text-lg">
-              {isTouch ? "TAP HOOK ON" : "PRESS E"}
+              {isTouch ? 'TAP HOOK ON' : 'PRESS E'}
             </div>
             <div className="mt-1 text-[11px] tracking-[0.24em] text-[#ffe0a8] uppercase pointer-coarse:text-[9px]">
-              {isTouch ? "the button below" : "to hook on (or tap the button)"}
+              {isTouch ? 'the button below' : 'to hook on (or tap the button)'}
             </div>
           </div>
         </div>
@@ -563,30 +531,30 @@ export function Hud({
 
       {/* CENTER-TOP: event banner, or breach / stun alerts */}
       <div className="pointer-events-none fixed top-36 left-1/2 flex w-max max-w-[92vw] -translate-x-1/2 flex-col items-center gap-2 md:top-20 pointer-coarse:top-[7.5rem] pointer-coarse:gap-1.5 pointer-coarse:landscape:top-[6.5rem]">
-        {hud.wormPhase === "breaching" && (
+        {hud.wormPhase === 'breaching' && (
           <div className="rounded-full border border-[#ff9947]/45 bg-[#291307]/65 px-5 py-1.5 pointer-coarse:px-3 pointer-coarse:py-1 text-[11px] pointer-coarse:text-[9px] pointer-coarse:tracking-[0.12em] font-semibold tracking-[0.3em] text-[#ffd4a3] uppercase shadow-[0_0_30px_rgba(255,130,45,0.3)] backdrop-blur-md">
             Breach Detected
           </div>
         )}
-        {hud.wormPhase === "listening" && (
+        {hud.wormPhase === 'listening' && (
           <div className="rounded-full border border-[#f5d8a8]/30 bg-[#18100a]/60 px-5 py-1.5 pointer-coarse:px-3 pointer-coarse:py-1 font-mono text-[11px] pointer-coarse:text-[9px] pointer-coarse:tracking-[0.12em] tracking-[0.22em] text-[#f3dcb6] uppercase backdrop-blur-md">
             It&apos;s listening · commits in {Math.ceil(hud.lureRemaining)}s
           </div>
         )}
-        {hud.wormPhase === "hunting" && (
+        {hud.wormPhase === 'hunting' && (
           <div
             className={`rounded-full border px-5 py-1.5 pointer-coarse:px-3 pointer-coarse:py-1 text-[11px] pointer-coarse:text-[9px] pointer-coarse:tracking-[0.12em] font-semibold tracking-[0.24em] uppercase backdrop-blur-md ${
               hud.huntCommitted
-                ? "animate-pulse border-[#ff5a3d]/70 bg-[#3a0d06]/80 text-[#ffd0c0]"
-                : "border-[#ff8a4d]/50 bg-[#2a1207]/70 text-[#ffcfae]"
+                ? 'animate-pulse border-[#ff5a3d]/70 bg-[#3a0d06]/80 text-[#ffd0c0]'
+                : 'border-[#ff8a4d]/50 bg-[#2a1207]/70 text-[#ffcfae]'
             }`}
           >
             {hud.huntCommitted
-              ? "Funnel opening — sprint out of it now!"
-              : "It hears you — sand walk [C] or reach rock"}
+              ? 'Funnel opening — sprint out of it now!'
+              : 'It hears you — sand walk [C] or reach rock'}
           </div>
         )}
-        {hud.wormPhase === "stunned" && (
+        {hud.wormPhase === 'stunned' && (
           <div className="flex flex-col items-center gap-1.5 rounded-2xl border border-[#ffcf7a]/45 bg-[#291a07]/70 px-5 py-2 shadow-[0_0_30px_rgba(255,190,80,0.25)] backdrop-blur-md">
             <div className="font-mono text-[11px] font-semibold tracking-[0.24em] text-[#ffe2a8] uppercase">
               Stunned · dives in {Math.ceil(hud.stunRemaining)}s
@@ -638,38 +606,33 @@ export function Hud({
             type="button"
             onClick={onPrimaryAction}
             disabled={
-              hud.action.kind === "locked" ||
-              hud.action.kind === "no_sand" ||
-              hud.action.kind === "reach_grip"
+              hud.action.kind === 'locked' ||
+              hud.action.kind === 'no_sand' ||
+              hud.action.kind === 'reach_grip'
             }
             className={`pointer-events-auto flex cursor-pointer items-center gap-3 rounded-full border px-6 py-3 text-xs font-medium tracking-[0.2em] uppercase pointer-coarse:gap-2 pointer-coarse:px-4 pointer-coarse:py-2 pointer-coarse:text-[10px] pointer-coarse:tracking-[0.1em] shadow-xl backdrop-blur-md transition duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60 ${
-              hud.action.kind === "mount" || hud.action.kind === "vault"
-                ? "animate-pulse border-[#ffd27a]/70 bg-[#3a2309]/80 text-[#fff0cf]"
-                : hud.pumpStatus === "active"
-                  ? "border-[#ff9d42]/55 bg-[#291709]/72 text-[#ffe0b5] hover:border-[#ffb86b]"
-                  : "border-[#f5d8a8]/30 bg-[#18100a]/65 text-[#f7e7cc] hover:border-[#f5c782]/65 hover:bg-[#23160c]/75"
+              hud.action.kind === 'mount' || hud.action.kind === 'vault'
+                ? 'animate-pulse border-[#ffd27a]/70 bg-[#3a2309]/80 text-[#fff0cf]'
+                : hud.pumpStatus === 'active'
+                  ? 'border-[#ff9d42]/55 bg-[#291709]/72 text-[#ffe0b5] hover:border-[#ffb86b]'
+                  : 'border-[#f5d8a8]/30 bg-[#18100a]/65 text-[#f7e7cc] hover:border-[#f5c782]/65 hover:bg-[#23160c]/75'
             }`}
           >
             <Radio
               className={`h-4 w-4 ${
-                hud.pumpStatus === "active"
-                  ? "animate-pulse text-[#ff9d3b]"
-                  : "text-[#e5b36d]"
+                hud.pumpStatus === 'active' ? 'animate-pulse text-[#ff9d3b]' : 'text-[#e5b36d]'
               }`}
             />
             <span>
               {hud.action.label}
               {hud.action.key && (
-                <strong className="ml-2 text-[#ffd392]">
-                  [{hud.action.key}]
-                </strong>
+                <strong className="ml-2 text-[#ffd392]">[{hud.action.key}]</strong>
               )}
             </span>
           </button>
 
-          {hud.pumpStatus === "active" &&
-            (hud.wormPhase === "approaching" ||
-              hud.wormPhase === "listening") && (
+          {hud.pumpStatus === 'active' &&
+            (hud.wormPhase === 'approaching' || hud.wormPhase === 'listening') && (
               <div className="text-[11px] tracking-[0.18em] text-[#ffcf94]/90 uppercase drop-shadow pointer-coarse:text-[9px] pointer-coarse:tracking-[0.08em]">
                 Stand back and watch where it lands — hold F to track
               </div>
@@ -692,11 +655,11 @@ export function Hud({
             <button
               type="button"
               onClick={() => {
-                const on = !touchSandWalk;
-                setTouchSandWalk(on);
-                onVirtualInput({ sandWalk: on });
+                const on = !touchSandWalk
+                setTouchSandWalk(on)
+                onVirtualInput({ sandWalk: on })
               }}
-              className={`${touchButton} ${touchSandWalk ? "border-[#ffd27a]/70 bg-[#e5a858]/40 text-[#fff0cf]" : ""}`}
+              className={`${touchButton} ${touchSandWalk ? 'border-[#ffd27a]/70 bg-[#e5a858]/40 text-[#fff0cf]' : ''}`}
             >
               Sand
               <br />
@@ -718,5 +681,5 @@ export function Hud({
         <div className="hidden w-10 pointer-fine:sm:block" />
       </div>
     </div>
-  );
+  )
 }
