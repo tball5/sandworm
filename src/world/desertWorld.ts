@@ -295,11 +295,13 @@ export function createDesertWorld(
     const action = resolvePrimaryAction()
     switch (action.kind) {
       case 'vault': {
-        // Jump off the side: the right by default, the left while holding A
+        // Jump off and pull the chute: it lifts you clear, then you glide down
         const side = input.left && !input.right ? -1 : 1
-        launchFromWorm(0.25, side * RIDE_TUNING.vaultSide)
+        launchFromWorm(0.25, side * RIDE_TUNING.chuteSide)
+        player.deployChute()
+        sound.playChuteOpen()
         camController.addTrauma(0.3)
-        showBanner(side < 0 ? 'Jumped off the left side' : 'Jumped off the right side', 2.2)
+        showBanner('Chute open — steer A / D · dive W · flare S · Space cuts away', 4.5)
         break
       }
       case 'mount':
@@ -492,11 +494,14 @@ export function createDesertWorld(
   const _sunUp = new THREE.Vector3()
   const _worldUp = new THREE.Vector3(0, 1, 0)
   const _focusPoint = new THREE.Vector3()
+  const _glideForward = new THREE.Vector3()
   const _respawn = new THREE.Vector3()
   const _mountPose: WormMountPose = {
     position: new THREE.Vector3(),
     forward: new THREE.Vector3(0, 0, 1),
     velocity: new THREE.Vector3(),
+    turn: 0,
+    anchor: new THREE.Vector3(),
   }
 
   // Light-space basis is constant because the sun never moves
@@ -649,7 +654,11 @@ export function createDesertWorld(
       player.speed,
       tele.breachDrama,
       ground,
-      riding ? _mountPose.forward : null
+      riding
+        ? _mountPose.forward
+        : player.isGliding
+          ? _glideForward.set(Math.sin(player.facingYaw), 0, Math.cos(player.facingYaw))
+          : null
     )
 
     // 5. Sun shadow frustum follows the action, snapped to whole shadow-map texels

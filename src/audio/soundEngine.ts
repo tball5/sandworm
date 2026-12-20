@@ -18,6 +18,8 @@ export interface DesertSoundEngine {
   playHookLatch: () => void
   /** Rushing air when vaulting off or being thrown */
   playVault: () => void
+  /** The chute snapping open */
+  playChuteOpen: () => void
   dispose: () => void
 }
 
@@ -483,6 +485,41 @@ export function createDesertSoundEngine(): DesertSoundEngine {
       filt.connect(g)
       g.connect(masterGain)
       src.start(now, Math.random() * 2, 1.25)
+    },
+
+    playChuteOpen() {
+      if (!initialized || !ctx || !masterGain || !pinkBuffer || ctx.state !== 'running') return
+      const now = ctx.currentTime
+      // Cloth rush, then a hard snap as the canopy fills
+      const rush = ctx.createBufferSource()
+      rush.buffer = pinkBuffer
+      const rf = ctx.createBiquadFilter()
+      rf.type = 'bandpass'
+      rf.frequency.setValueAtTime(900, now)
+      rf.frequency.exponentialRampToValueAtTime(2600, now + 0.3)
+      rf.Q.value = 0.7
+      const rg = ctx.createGain()
+      rg.gain.setValueAtTime(0.001, now)
+      rg.gain.linearRampToValueAtTime(0.2, now + 0.25)
+      rg.gain.exponentialRampToValueAtTime(0.001, now + 0.5)
+      rush.connect(rf)
+      rf.connect(rg)
+      rg.connect(masterGain)
+      rush.start(now, Math.random() * 2, 0.6)
+      const snap = ctx.createBufferSource()
+      snap.buffer = pinkBuffer
+      const sf = ctx.createBiquadFilter()
+      sf.type = 'lowpass'
+      sf.frequency.value = 700
+      const sg = ctx.createGain()
+      const t = now + 0.38
+      sg.gain.setValueAtTime(0.001, t)
+      sg.gain.linearRampToValueAtTime(0.55, t + 0.015)
+      sg.gain.exponentialRampToValueAtTime(0.001, t + 0.35)
+      snap.connect(sf)
+      sf.connect(sg)
+      sg.connect(masterGain)
+      snap.start(t, Math.random() * 2, 0.4)
     },
 
     dispose() {

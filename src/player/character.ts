@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { MOVE_TUNING as M, WIND_DIR } from '../world/constants'
+import { CHUTE_TUNING as C, MOVE_TUNING as M, WIND_DIR } from '../world/constants'
 import { sampleDuneHeight } from '../world/duneMath'
 import type { Ground } from '../world/outposts'
 import type { SandParticlePool } from '../world/particleSystem'
@@ -33,6 +33,10 @@ export interface PlayerCharacter {
   isSliding: boolean
   speed: number
   isRiding: boolean
+  /** Hanging under the chute after jumping off the worm */
+  isGliding: boolean
+  /** Pull the chute (right after jumping off the worm): lifts you clear, then you glide down */
+  deployChute: () => void
   /** Standing on outpost rock: silent and out of the worm's reach */
   isOnRock: boolean
   /**
@@ -318,7 +322,12 @@ export function createPlayerCharacter(): PlayerCharacter {
     forearm.castShadow = true
     elbow.add(forearm)
 
-    return { shoulder, elbow }
+    // Where the hand grips (ride lines, chute risers)
+    const hand = new THREE.Group()
+    hand.position.y = -0.3
+    elbow.add(hand)
+
+    return { shoulder, elbow, hand }
   }
 
   const leftArm = buildArm(-1)
@@ -395,6 +404,113 @@ export function createPlayerCharacter(): PlayerCharacter {
   const _downhillDir = new THREE.Vector3()
   const _worldWind3 = new THREE.Vector3(WIND_DIR.x, 0, WIND_DIR.y)
   const _localWind = new THREE.Vector3()
+
+  // ---------------------------------------------------------------
+  // RIDE LINES & CHUTE
+  // ---------------------------------------------------------------
+  const ropeMat = new THREE.MeshStandardMaterial({ color: '#3a2c20', roughness: 0.9 })
+  const ropeGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 5)
+  ropeGeo.translate(0, 0.5, 0)
+  const ropes = [new THREE.Mesh(ropeGeo, ropeMat), new THREE.Mesh(ropeGeo, ropeMat)]
+  for (const r of ropes) {
+    r.visible = false
+    r.castShadow = true
+    group.add(r)
+  }
+
+  // A small round canopy: a shallow dome, wider than it is deep
+  const CANOPY_R = 2.2
+  const CANOPY_THETA = 0.95
+  const CANOPY_RIM = CANOPY_R * Math.sin(CANOPY_THETA)
+  const CANOPY_SX = 1.0
+  const CANOPY_SY = 0.8
+  const CANOPY_SZ = 0.62
+  const CANOPY_HEIGHT = 4.3
+  const canopyGeo = new THREE.SphereGeometry(CANOPY_R, 22, 7, 0, Math.PI * 2, 0, CANOPY_THETA)
+  canopyGeo.translate(0, -CANOPY_R * Math.cos(CANOPY_THETA), 0)
+  const canopyMat = new THREE.MeshStandardMaterial({
+    color: '#c98a58',
+    roughness: 0.92,
+    side: THREE.DoubleSide,
+  })
+  const canopy = new THREE.Mesh(canopyGeo, canopyMat)
+  canopy.castShadow = true
+  const ribMat = new THREE.LineBasicMaterial({ color: '#6e4126', transparent: true, opacity: 0.5 })
+  const ribGeo = new THREE.WireframeGeometry(canopyGeo)
+  canopy.add(new THREE.LineSegments(ribGeo, ribMat))
+  canopy.visible = false
+  group.add(canopy)
+  // Suspension lines: four from each hand to that side of the rim
+  const LINE_PHI = [-0.95, -0.32, 0.32, 0.95]
+  const chuteLinePos = new Float32Array(LINE_PHI.length * 2 * 2 * 3)
+  const chuteLineGeo = new THREE.BufferGeometry()
+  chuteLineGeo.setAttribute('position', new THREE.BufferAttribute(chuteLinePos, 3))
+  const chuteLineMat = new THREE.LineBasicMaterial({ color: '#2e241c' })
+  const chuteLines = new THREE.LineSegments(chuteLineGeo, chuteLineMat)
+  chuteLines.frustumCulled = false
+  chuteLines.visible = false
+  group.add(chuteLines)
+
+  let isGliding = false
+  let chuteOpen = 0 // 0 packed .. 1 fully open
+  let chuteAge = 0
+  let chuteSnapped = false
+  let glideYaw = 0
+  let glideBank = 0
+  let rideLean = 0
+  const _hand = new THREE.Vector3()
+  const _anchorLocal = new THREE.Vector3()
+  const _ropeDir = new THREE.Vector3()
+  const _yUp = new THREE.Vector3(0, 1, 0)
+
+  /** A hand's position in the character group's own space (after posing). */
+  const handLocal = (hand: THREE.Object3D, out: THREE.Vector3) => {
+    hand.getWorldPosition(out)
+    return group.worldToLocal(out)
+  }
+
+  const placeRope = (rope: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3) => {
+    _ropeDir.subVectors(to, from)
+    const len = _ropeDir.length()
+    rope.position.copy(from)
+    rope.quaternion.setFromUnitVectors(_yUp, _ropeDir.divideScalar(len || 1))
+    rope.scale.set(1, len, 1)
+    rope.visible = true
+  }
+
+  /** Canopy size, height and lines for the current chuteOpen (opening or collapsing). */
+  const poseChute = (time: number) => {
+    const visible = chuteOpen > 0.02
+    canopy.visible = visible
+    chuteLines.visible = visible
+    if (!visible) return
+    // Overshoot a little as it snaps open
+    const u = chuteOpen
+    const o = isGliding ? 1 + 2.2 * Math.pow(u - 1, 3) + 1.2 * Math.pow(u - 1, 2) : u
+    const sx = CANOPY_SX * Math.max(0.06, o)
+    const sz = CANOPY_SZ * Math.max(0.06, o)
+    canopy.position.set(0, THREE.MathUtils.lerp(1.7, CANOPY_HEIGHT, Math.min(1, o)), -0.15)
+    canopy.scale.set(sx, CANOPY_SY * (0.3 + 0.7 * Math.min(1.1, o)), sz)
+    canopy.rotation.z = Math.sin(time * 1.3) * 0.03
+    group.updateMatrixWorld(true)
+    let k = 0
+    for (const [hand, side] of [
+      [rightArm.hand, 0],
+      [leftArm.hand, Math.PI],
+    ] as const) {
+      handLocal(hand, _hand)
+      for (const phi of LINE_PHI) {
+        const a = phi + side
+        chuteLinePos[k++] = _hand.x
+        chuteLinePos[k++] = _hand.y
+        chuteLinePos[k++] = _hand.z
+        chuteLinePos[k++] = canopy.position.x + Math.cos(a) * CANOPY_RIM * sx
+        chuteLinePos[k++] = canopy.position.y
+        chuteLinePos[k++] = canopy.position.z + Math.sin(a) * CANOPY_RIM * sz
+      }
+    }
+    chuteLineGeo.attributes.position.needsUpdate = true
+  }
 
   const updateCloth = (
     geo: THREE.BufferGeometry,
@@ -537,8 +653,11 @@ export function createPlayerCharacter(): PlayerCharacter {
     syncSkeleton()
   }
 
-  /** Crouched on the worm's back, gripping the grapnel lines. */
-  const updateRiding = (time: number, mount: WormMountPose) => {
+  /**
+   * Crouched on the worm's back, gripping two lines hooked into it ahead. Turning
+   * the worm leans the rider hard into the turn, legs braced, hanging off the lines.
+   */
+  const updateRiding = (dt: number, time: number, mount: WormMountPose) => {
     isRiding = true
     isGrounded = true
     isSliding = false
@@ -547,25 +666,192 @@ export function createPlayerCharacter(): PlayerCharacter {
     facingYaw = Math.atan2(mount.forward.x, mount.forward.z)
     group.position.copy(position)
     group.rotation.y = facingYaw
+    isGliding = false
+    chuteOpen = 0
+    poseChute(time)
 
-    const sway = Math.sin(time * 2.2) * 0.04
-    hips.position.y = 0.7 + Math.sin(time * 4.4) * 0.02
-    torso.rotation.x = 0.42
+    // Lean into the turn only while turning; straighten up when the steer is let go
+    rideLean += (mount.turn - rideLean) * (1 - Math.exp(-7 * dt))
+    const k = Math.min(1, Math.abs(rideLean))
+    group.rotation.z = rideLean * 0.85
+
+    const sway = Math.sin(time * 2.2) * 0.04 * (1 - k)
+    hips.position.y = 0.7 + k * 0.16 + Math.sin(time * 4.4) * 0.02
+    torso.rotation.x = 0.42 - k * 0.32
     torso.rotation.z = sway
-    leftLeg.hipPivot.rotation.x = -0.9
-    rightLeg.hipPivot.rotation.x = -0.6
-    leftLeg.kneePivot.rotation.x = 1.25
-    rightLeg.kneePivot.rotation.x = 1.0
-    leftArm.shoulder.rotation.x = -1.1
-    rightArm.shoulder.rotation.x = -1.1
+    leftLeg.hipPivot.rotation.z = 0
+    rightLeg.hipPivot.rotation.z = 0
+    leftLeg.hipPivot.rotation.x = -0.9 + k * 0.5
+    rightLeg.hipPivot.rotation.x = -0.6 + k * 0.32
+    leftLeg.kneePivot.rotation.x = 1.25 - k * 0.75
+    rightLeg.kneePivot.rotation.x = 1.0 - k * 0.55
+    // Arms reach forward along the lines, straightening as the lean takes the weight
+    leftArm.shoulder.rotation.x = -1.1 - k * 0.3
+    rightArm.shoulder.rotation.x = -1.1 - k * 0.3
     leftArm.shoulder.rotation.z = 0.25
     rightArm.shoulder.rotation.z = -0.25
-    leftArm.elbow.rotation.x = -0.5
-    rightArm.elbow.rotation.x = -0.5
+    leftArm.elbow.rotation.x = -0.5 + k * 0.4
+    rightArm.elbow.rotation.x = -0.5 + k * 0.4
+
+    group.updateMatrixWorld(true)
+    _anchorLocal.copy(mount.anchor)
+    group.worldToLocal(_anchorLocal)
+    placeRope(ropes[0], handLocal(leftArm.hand, _hand), _anchorLocal)
+    placeRope(ropes[1], handLocal(rightArm.hand, _hand), _anchorLocal)
 
     // Cloak streams straight back in the headwind
     updateCloth(cloakMesh.geometry, cloakBasePos, sway * 2, -0.9, time * 1.6, 0.16, 1.0, 0)
     updateCloth(scarfMesh.geometry, scarfBasePos, sway * 3, -1.3, time * 2.1, 0.24, 1.25, 2.4)
+  }
+
+  /** Cloak and scarf whipped by the wind relative to the body. */
+  const animateCloth = (time: number) => {
+    const relWindX = _worldWind3.x * 5.2 - velocity.x * 0.65
+    const relWindZ = _worldWind3.z * 5.2 - velocity.z * 0.65
+    const cosY = Math.cos(-facingYaw)
+    const sinY = Math.sin(-facingYaw)
+    _localWind.set(
+      relWindX * cosY - relWindZ * sinY,
+      0,
+      relWindX * sinY + relWindZ * cosY
+    )
+    const windMag = Math.min(_localWind.length() / 7.5, 1.6)
+    const lwX = (_localWind.x / 7.5) * 0.52
+    const lwZ = Math.min((_localWind.z / 7.5) * 0.52, -0.12)
+
+    updateCloth(
+      cloakMesh.geometry,
+      cloakBasePos,
+      lwX,
+      lwZ,
+      time,
+      0.095 * (0.75 + windMag * 0.5),
+      0.85,
+      0
+    )
+    updateCloth(
+      scarfMesh.geometry,
+      scarfBasePos,
+      lwX * 1.55,
+      lwZ * 1.65,
+      time * 1.28,
+      0.16 * (0.8 + windMag * 0.65),
+      1.15,
+      2.4
+    )
+  }
+
+  /** Hanging under the chute: steer, dive or flare, and sink to the ground. */
+  const updateGlide = (
+    dt: number,
+    time: number,
+    input: PlayerInput,
+    ground: Ground,
+    particles: SandParticlePool,
+    onFootstep: (intensity: number, isSlide: boolean, isRock: boolean, footX?: number, footZ?: number) => void
+  ) => {
+    chuteAge += dt
+    chuteOpen = Math.min(1, chuteAge / C.openTime)
+
+    const stickLen = Math.hypot(input.stickX, input.stickY)
+    let steer: number
+    let pitch: number
+    if (stickLen > 0.18) {
+      steer = input.stickX
+      pitch = input.stickY
+    } else {
+      steer = (input.right ? 1 : 0) - (input.left ? 1 : 0)
+      pitch = (input.forward ? 1 : 0) - (input.backward ? 1 : 0)
+    }
+    const dive = Math.max(0, pitch)
+    const flare = Math.max(0, -pitch)
+    glideBank += (steer - glideBank) * (1 - Math.exp(-4 * dt))
+    // Turning right is a falling yaw (forward is (sin yaw, cos yaw))
+    glideYaw -= glideBank * C.turnRate * chuteOpen * dt
+    const airspeed = C.airspeed + dive * (C.diveSpeed - C.airspeed) - flare * (C.airspeed - C.flareSpeed)
+    const sink = C.sink + dive * (C.diveSink - C.sink) - flare * (C.sink - C.flareSink)
+
+    if (chuteOpen < 1) {
+      velocity.y -= 23.5 * 0.55 * dt
+    } else {
+      if (!chuteSnapped) {
+        // The canopy bites: a jolt upward that lifts you clear of the worm
+        chuteSnapped = true
+        velocity.y = Math.max(velocity.y + C.lift * 0.4, C.lift * 0.5)
+      }
+      velocity.y += (-sink - velocity.y) * (1 - Math.exp(-2.2 * dt))
+    }
+    const hb = 1 - Math.exp(-1.1 * chuteOpen * dt)
+    velocity.x += (Math.sin(glideYaw) * airspeed - velocity.x) * hb
+    velocity.z += (Math.cos(glideYaw) * airspeed - velocity.z) * hb
+    position.addScaledVector(velocity, dt)
+
+    // Space again cuts the chute away
+    const jumpPressed = input.jump && !jumpWasDown
+    jumpWasDown = input.jump
+    if (jumpPressed) {
+      isGliding = false
+      isLaunched = false
+    }
+
+    const groundY = ground.height(position.x, position.z)
+    isOnRock = ground.isRock(position.x, position.z)
+    if (position.y <= groundY + 0.04 && velocity.y <= 0.5) {
+      // A soft landing: run it out while the canopy folds away
+      position.y = groundY
+      velocity.y = 0
+      velocity.x *= 0.4
+      velocity.z *= 0.4
+      isGliding = false
+      isGrounded = true
+      isLaunched = false
+      landingSquash = 0.12
+      onFootstep(0.45, false, isOnRock, position.x, position.z)
+      for (let i = 0; i < 8; i++) {
+        const ang = Math.random() * Math.PI * 2
+        const spd = 1 + Math.random() * 2
+        particles.emitSand(
+          position.x,
+          groundY + 0.15,
+          position.z,
+          Math.cos(ang) * spd,
+          1 + Math.random() * 1.4,
+          Math.sin(ang) * spd,
+          0.22,
+          0.55
+        )
+      }
+    }
+
+    let dYaw = glideYaw - facingYaw
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2
+    facingYaw += dYaw * (1 - Math.exp(-6 * dt))
+    group.position.copy(position)
+    group.rotation.y = facingYaw
+    group.rotation.z = glideBank * 0.3
+    for (const r of ropes) r.visible = false
+
+    // Hanging from the risers, legs dangling; flaring pulls the hands down
+    const swing = Math.sin(time * 1.7) * 0.08
+    hips.position.y = 0.94
+    torso.rotation.x = -0.06 + dive * 0.25
+    torso.rotation.z = 0
+    leftLeg.hipPivot.rotation.z = 0
+    rightLeg.hipPivot.rotation.z = 0
+    leftLeg.hipPivot.rotation.x = 0.12 + swing
+    rightLeg.hipPivot.rotation.x = -0.08 - swing
+    leftLeg.kneePivot.rotation.x = 0.3
+    rightLeg.kneePivot.rotation.x = 0.45
+    leftArm.shoulder.rotation.x = -2.75 + flare * 0.6
+    rightArm.shoulder.rotation.x = -2.75 + flare * 0.6
+    leftArm.shoulder.rotation.z = 0.3
+    rightArm.shoulder.rotation.z = -0.3
+    leftArm.elbow.rotation.x = -0.35 - flare * 0.4
+    rightArm.elbow.rotation.x = -0.35 - flare * 0.4
+
+    animateCloth(time)
+    poseChute(time)
   }
 
   return {
@@ -586,6 +872,9 @@ export function createPlayerCharacter(): PlayerCharacter {
     },
     get isRiding() {
       return isRiding
+    },
+    get isGliding() {
+      return isGliding
     },
     get isOnRock() {
       return isOnRock
@@ -609,6 +898,10 @@ export function createPlayerCharacter(): PlayerCharacter {
       isGrounded = true
       isRiding = false
       isLaunched = false
+      isGliding = false
+      chuteOpen = 0
+      canopy.visible = false
+      chuteLines.visible = false
       noise = 0
       sprintStamina = 1
       isWinded = false
@@ -625,6 +918,19 @@ export function createPlayerCharacter(): PlayerCharacter {
       }
     },
 
+    deployChute() {
+      isGliding = true
+      isLaunched = false
+      isGrounded = false
+      chuteAge = 0
+      chuteOpen = 0
+      chuteSnapped = false
+      glideYaw = facingYaw
+      glideBank = 0
+      // The Space press that jumped off must be let go before Space can cut away
+      jumpWasDown = true
+    },
+
     triggerPlantAnimation() {
       plantAnimTimer = 0.65
     },
@@ -637,7 +943,7 @@ export function createPlayerCharacter(): PlayerCharacter {
       const clampedDt = Math.min(dt, 0.05)
 
       if (mount) {
-        updateRiding(time, mount)
+        updateRiding(clampedDt, time, mount)
         noise = 0
         isOnRock = false
         isSandWalking = false
@@ -650,6 +956,13 @@ export function createPlayerCharacter(): PlayerCharacter {
         // Just let go: keep the worm's momentum (the caller adds the vault impulse)
         isRiding = false
         isGrounded = false
+        rideLean = 0
+        for (const r of ropes) r.visible = false
+      }
+      if (isGliding) {
+        updateGlide(clampedDt, time, input, ground, particles, onFootstep)
+        syncSkeleton()
+        return
       }
 
       // 1. Desired movement direction relative to camera yaw
@@ -928,6 +1241,7 @@ export function createPlayerCharacter(): PlayerCharacter {
 
       group.position.copy(position)
       group.rotation.y = facingYaw
+      group.rotation.z = 0
 
       // 5. Expressive procedural character animation
       const speedNorm = Math.min(horizSpeed / 12.5, 1.35)
@@ -1074,40 +1388,12 @@ export function createPlayerCharacter(): PlayerCharacter {
         rightArm.elbow.rotation.x = -0.25 - Math.max(0, -s) * 0.45 * Math.min(speedNorm, 1.0)
       }
 
-      // 6. Animate wind-whipped cloak & desert scarf in character-local space
-      const relWindX = _worldWind3.x * 5.2 - velocity.x * 0.65
-      const relWindZ = _worldWind3.z * 5.2 - velocity.z * 0.65
-      const cosY = Math.cos(-facingYaw)
-      const sinY = Math.sin(-facingYaw)
-      _localWind.set(
-        relWindX * cosY - relWindZ * sinY,
-        0,
-        relWindX * sinY + relWindZ * cosY
-      )
-      const windMag = Math.min(_localWind.length() / 7.5, 1.6)
-      const lwX = (_localWind.x / 7.5) * 0.52
-      const lwZ = Math.min((_localWind.z / 7.5) * 0.52, -0.12)
-
-      updateCloth(
-        cloakMesh.geometry,
-        cloakBasePos,
-        lwX,
-        lwZ,
-        time,
-        0.095 * (0.75 + windMag * 0.5),
-        0.85,
-        0
-      )
-      updateCloth(
-        scarfMesh.geometry,
-        scarfBasePos,
-        lwX * 1.55,
-        lwZ * 1.65,
-        time * 1.28,
-        0.16 * (0.8 + windMag * 0.65),
-        1.15,
-        2.4
-      )
+      // 6. Cloak and scarf in the wind; a dropped chute folds away
+      animateCloth(time)
+      if (chuteOpen > 0) {
+        chuteOpen = Math.max(0, chuteOpen - clampedDt * 2.2)
+        poseChute(time)
+      }
       syncSkeleton()
     },
 
@@ -1125,6 +1411,12 @@ export function createPlayerCharacter(): PlayerCharacter {
       cloakMat.dispose()
       scarfMat.dispose()
       brassMat.dispose()
+      ropeMat.dispose()
+      canopyMat.dispose()
+      ribMat.dispose()
+      ribGeo.dispose()
+      chuteLineMat.dispose()
+      chuteLineGeo.dispose()
       visorMat.dispose()
     },
   }

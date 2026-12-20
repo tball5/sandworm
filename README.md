@@ -23,8 +23,11 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
    points to the nearest one.
 5. **Hook on from the side** (E when the big prompt appears). Don't walk into the maw: it throws
    you clear and the worm dives, ending the chance.
-6. **Ride.** Steer with A / D, spur with W, rein in with S. Spurring burns stamina twice as fast.
-   When stamina runs out the worm dives and throws you off; jump off the side first with Space (right by default, left while holding A).
+6. **Ride.** Steer with A / D (the rider leans hard into each turn on the hook lines), spur with
+   W, rein in with S. Spurring burns stamina twice as fast. When stamina runs out the worm dives
+   and throws you off.
+7. **Jump off with the chute.** Space pulls a small chute that lifts you clear of the worm. Glide
+   down: A / D steer, W dives faster, S flares to float longer, and Space again cuts it away.
 
 ## Features
 
@@ -60,7 +63,9 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
 | Plant / move / retrieve the pump | E |
 | Hook onto a stunned worm | E |
 | Steer / spur / rein in while riding | A D / W / S |
-| Jump off the worm's side (hold A for the left) | Space |
+| Jump off the worm and pull the chute | Space |
+| Steer / dive / flare the chute | A D / W / S |
+| Cut the chute away | Space |
 | Look toward the worm | Hold F |
 | Mute | M |
 

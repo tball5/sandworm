@@ -97,7 +97,27 @@ export const RIDE_TUNING = {
   vaultForward: 22,
   /** Sideways speed when jumping off the worm's flank (carried through the air, so you land well clear) */
   vaultSide: 32,
+  /** Sideways push when jumping off with the chute (it lifts you clear) */
+  chuteSide: 9,
   vaultUp: 17,
+} as const
+
+/** The small chute pulled when you jump off the worm, and the glide down. */
+export const CHUTE_TUNING = {
+  /** Upward yank as the chute snaps open, lifting you clear of the worm (m/s) */
+  lift: 9,
+  /** Seconds from the jump until the canopy is fully open */
+  openTime: 0.45,
+  /** Glide airspeed: normal, diving (W) and flaring (S) (m/s) */
+  airspeed: 10,
+  diveSpeed: 15,
+  flareSpeed: 6,
+  /** Sink rate: normal, diving and flaring (m/s) */
+  sink: 2.4,
+  diveSink: 5.5,
+  flareSink: 1.3,
+  /** Turn rate at full steer (rad/s) */
+  turnRate: 1.3,
 } as const
 
 /** On-foot movement tuning: walking, the short sprint and the quiet sand walk. */
