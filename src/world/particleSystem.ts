@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { WIND_DIR } from './constants'
+import { DISPLAY_COLOR_GLSL } from './displayColor'
 
 export interface SandParticlePool {
   group: THREE.Group
@@ -94,6 +95,7 @@ export function createSandParticlePool(): SandParticlePool {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DISPLAY_COLOR_GLSL}
       uniform float uDustOcclude;
       varying float vAlpha;
       void main() {
@@ -102,7 +104,7 @@ export function createSandParticlePool(): SandParticlePool {
         if (r2 > 0.25) discard;
         float soft = pow(1.0 - r2 * 4.0, 1.35);
         vec3 col = vec3(0.90, 0.72, 0.47) * (1.0 - uDustOcclude * 0.25);
-        gl_FragColor = vec4(col, soft * vAlpha);
+        gl_FragColor = vec4(paintDisplay(col), soft * vAlpha);
       }
     `,
   })
@@ -175,6 +177,7 @@ export function createSandParticlePool(): SandParticlePool {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DISPLAY_COLOR_GLSL}
       uniform float uDustOcclude;
       varying float vAlpha;
       varying float vSeed;
@@ -213,7 +216,7 @@ export function createSandParticlePool(): SandParticlePool {
         float topLight = clamp(0.55 - gl_PointCoord.y * 0.9, 0.0, 1.0);
         vec3 baseCol = mix(vec3(0.66, 0.47, 0.29), vec3(0.95, 0.79, 0.55), topLight);
         baseCol *= (1.0 - uDustOcclude * 0.22);
-        gl_FragColor = vec4(baseCol, alpha);
+        gl_FragColor = vec4(paintDisplay(baseCol), alpha);
       }
     `,
   })

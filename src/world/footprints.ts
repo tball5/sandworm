@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { SUN_DIR } from './constants'
 import type { Ground } from './outposts'
+import { DISPLAY_COLOR_GLSL } from './displayColor'
 
 /**
  * Boot prints pressed into the sand. A pool of flat decals laid on the dunes
@@ -81,6 +82,7 @@ export function createFootprints(): Footprints {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DISPLAY_COLOR_GLSL}
       varying vec2 vUv;
       varying float vFade;
       varying vec3 vSunLocal;
@@ -139,8 +141,7 @@ export function createFootprints(): Footprints {
         float lighten = rim * 0.22 + wall * max(0.0, sunSide) * 0.18;
         vec3 col = mix(shadowCol, lightCol, lighten / max(darken + lighten, 1e-4));
         float alpha = clamp(darken + lighten, 0.0, 0.7) * vFade;
-        gl_FragColor = vec4(col, alpha);
-        #include <colorspace_fragment>
+        gl_FragColor = vec4(paintDisplay(sRGBTransferOETF(vec4(col, 1.0)).rgb), alpha);
       }
     `,
   })

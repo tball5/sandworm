@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { SUN_DIR, WIND_DIR, WORLD_COLORS } from './constants'
+import { DISPLAY_COLOR_GLSL, HAZE_GLSL } from './displayColor'
 import {
   DUNE_MATH_GLSL,
   type DynamicTerrainState,
@@ -240,6 +241,8 @@ export function createDesertTerrain(quality: QualitySettings): DesertTerrain {
 
       ${DUNE_MATH_GLSL}
       ${dynamicDeformGLSL}
+      ${DISPLAY_COLOR_GLSL}
+      ${HAZE_GLSL}
 
       varying vec3 vWorldPos;
       varying vec3 vVertexNormal;
@@ -471,20 +474,13 @@ export function createDesertTerrain(quality: QualitySettings): DesertTerrain {
         // Quartz micro-grains that glint as the camera moves
         float sparkle = 0.0;
         #ifndef LOW_QUALITY
-        if (camDist < 75.0 && shadowFactor > 0.25) {
-          float sparkleFade = (1.0 - smoothstep(14.0, 75.0, camDist)) * smoothstep(0.05, 0.45, NdotL);
-          // Two layered grain scales so sparkles stay crisp close up and mid-range
-          vec2 cell1 = floor(p * 24.0);
-          vec2 rnd1 = hash22(cell1);
-          vec3 microN1 = normalize(detailN + vec3(rnd1.x - 0.5, 0.12, rnd1.y - 0.5) * 1.35);
-          float glint1 = pow(max(dot(microN1, halfVec), 0.0), 160.0) * step(0.82, hash21(cell1 + 7.1));
-
-          vec2 cell2 = floor(p * 11.0 + vec2(3.7, 9.2));
-          vec2 rnd2 = hash22(cell2);
-          vec3 microN2 = normalize(detailN + vec3(rnd2.x - 0.5, 0.15, rnd2.y - 0.5) * 1.25);
-          float glint2 = pow(max(dot(microN2, halfVec), 0.0), 120.0) * step(0.88, hash21(cell2 + 19.4));
-
-          sparkle = (glint1 * 1.65 + glint2 * 0.95) * sparkleFade * shadowFactor * sunOcclude;
+        if (camDist < 40.0 && shadowFactor > 0.25) {
+          // Cells under a centimetre, so a glint is a point of light and not a visible square
+          vec2 cell = floor(p * 140.0);
+          vec2 rnd = hash22(cell);
+          vec3 microN = normalize(detailN + vec3(rnd.x - 0.5, 0.1, rnd.y - 0.5) * 1.3);
+          sparkle = pow(max(dot(microN, halfVec), 0.0), 220.0) * step(0.9, hash21(cell + 3.3)) * 1.8
+                  * (1.0 - smoothstep(5.0, 40.0, camDist)) * smoothstep(0.05, 0.45, NdotL) * shadowFactor * sunOcclude;
         }
         #endif
 
@@ -501,16 +497,19 @@ export function createDesertTerrain(quality: QualitySettings): DesertTerrain {
         // Subtle shimmering mirage tint on distant sun-baked ridges
         float shimmerWave = sin(vWorldPos.x * 0.18 + vWorldPos.z * 0.14 + uTime * 5.2 + vWorldPos.y * 0.7) * 0.5 + 0.5;
         float distNorm = clamp(camDist / 1380.0, 0.0, 1.0);
-        float hazeDensity = 0.00145 + uDustOcclude * 0.00135;
-        float heightFog = exp(-max(vWorldPos.y + 18.0, 0.0) * 0.018);
-        float fogFactor = 1.0 - exp(-pow(camDist * hazeDensity, 1.38) * (0.72 + 0.45 * heightFog));
+        float fogFactor = hazeAmount(camDist, vWorldPos.y, uDustOcclude);
         fogFactor = clamp(fogFactor + smoothstep(0.76, 1.0, distNorm), 0.0, 1.0);
 
-        // Match sky horizon color including solar scatter glow
+        // Warm haze nearby; distant dunes melt into the sky colour right behind them
         float sunScatter = pow(max(dot(-viewDir, sunDir), 0.0), 5.0);
         vec3 fogCol = uHorizonColor + vec3(0.28, 0.16, 0.05) * sunScatter * sunOcclude;
         fogCol = mix(fogCol, vec3(0.78, 0.56, 0.33), clamp(uDustOcclude * 0.52, 0.0, 0.6));
         fogCol += vec3(0.04, 0.025, 0.01) * shimmerWave * smoothstep(220.0, 750.0, camDist);
+        fogCol = mix(
+          fogCol * vec3(0.72, 0.50, 0.32),
+          fromDisplay(horizonSky(-viewDir, sunDir, uDustOcclude)),
+          smoothstep(0.15, 0.85, fogFactor)
+        );
 
         color = mix(color, fogCol, fogFactor);
 

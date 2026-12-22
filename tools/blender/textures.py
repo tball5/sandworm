@@ -99,6 +99,34 @@ def sand_ripple_normal(path, size=512, seed=11):
     img.save(path, quality=82)
 
 
+def rock_detail(path, size=512, seed=23):
+    """Weathered sandstone for the outposts: fractured blocks, cracks and pitting.
+    Normal in red/green, height in blue (the shader darkens the low parts)."""
+    rng = np.random.default_rng(seed)
+
+    def bend(field, wx, wy):
+        # Shift lookups by a periodic warp, so block edges are ragged and still tile
+        ys, xs = np.mgrid[0:size, 0:size]
+        return field[(ys + wy).astype(int) % size, (xs + wx).astype(int) % size]
+
+    wx, wy = _fbm(size, 1.7, rng) * 9, _fbm(size, 1.7, rng) * 9
+    f1, f2 = _voronoi(size, 16, rng, stretch=(1.0, 1.5))
+    cracks = bend(np.clip((f2 - f1) * 26.0, 0, 1), wx, wy)
+    g1, g2 = _voronoi(size, 90, rng, stretch=(1.0, 1.4))
+    chips = bend(np.clip((g2 - g1) * 34.0, 0, 1), wy, wx)
+    # Fine cracks only in patches; solid stone in between
+    patch = np.clip(_fbm(size, 1.8, rng) * 0.9, 0, 1)
+    broad = _fbm(size, 1.6, rng)
+    rough = _fbm(size, 1.0, rng)
+    pits = np.clip(_fbm(size, 0.7, rng) - 1.5, 0, None)
+    height = np.sqrt(cracks) * 0.9 - (1 - chips) * patch * 0.6 + broad * 0.42 + rough * 0.16 - pits * 0.5
+    img = _to_normal(height, 3.0)
+    lo, hi = np.percentile(height, [1, 99])
+    img[..., 1] = 255 - img[..., 1]  # +V up in the shader's world-space projection
+    img[..., 2] = (np.clip((height - lo) / (hi - lo), 0, 1) * 255).astype(np.uint8)
+    Image.fromarray(img).save(path, quality=86)
+
+
 def build_all():
     os.makedirs(BUILD_DIR, exist_ok=True)
     chitin = os.path.join(BUILD_DIR, 'chitin_n.png')

@@ -39,6 +39,8 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
   airborne grit near the lens.
 - **Rock outposts**: flat-topped mesas with a flag, one per ~820 m grid cell, placed
   deterministically across the endless desert. Safe ground, respawn points, landmarks.
+- **Sky and light in one palette**: far dunes and rock melt into the sky colour right behind them.
+  On computers, objects get soft contact shading where they meet the ground, and the sun glows.
 - **Third-person explorer**: grounded movement, slip-face sand gliding, jumping, cloth-simulated
   cloak and scarf, orbit camera with terrain collision and seismic camera shake.
 - **The worm**: patrols underground with a rolling sand swell, breaches with sand curtains and
@@ -81,6 +83,10 @@ highlight, shorter self-shadow) and fewer wind particles. On every device the ga
 its frame rate and lowers or raises the render resolution to stay smooth. Add `?quality=low` or
 `?quality=high` to the URL to force a tier.
 
+Computers also run the post effects (contact shading and sun glow). If frames stay slow after the
+first few seconds they switch off for the rest of the visit, before the resolution drops much.
+Add `?effects=off` to the URL to play without them.
+
 ## Development
 
 ```bash
@@ -104,8 +110,8 @@ python3 -m venv .venv-blender && .venv-blender/bin/pip install bpy pillow
 BLENDER_PY=.venv-blender/bin/python tools/blender/build.sh
 ```
 
-`build.sh` runs `build_worm.py` and `build_rider.py` (the sand ripple texture in `public/textures/`
-comes from `textures.py`), then compresses the files with
+`build.sh` runs `build_worm.py` and `build_rider.py` (the sand ripple and rock textures in `public/textures/`
+come from `textures.py`), then compresses the files with
 `gltf-transform` (meshopt + WebP). `tools/blender/preview.html` (open it through `npm run dev` at
 `/sandworm/tools/blender/preview.html?file=worm` or `?file=rider`) shows a model on its own.
 
@@ -122,6 +128,9 @@ comes from `textures.py`), then compresses the files with
 | `src/world/outposts.ts` | Rock outpost placement, visuals, and the dunes + rock ground query |
 | `src/assets/models.ts` | Loads the Blender models (meshopt-compressed .glb) |
 | `src/world/footprints.ts` | Boot prints left in the sand |
+| `src/world/rockMaterial.ts` | Outpost stone: cracks, strata and distance haze |
+| `src/world/displayColor.ts` | Shared sky glow and haze, and the screen-colour / scene-colour conversion |
+| `src/world/postEffects.ts` | Contact shading and sun glow (computers only) |
 | `src/world/environmentMap.ts` | Desert sky/sun environment map that lights the PBR models |
 | `tools/blender/` | Blender scripts that build the worm and rider models |
 | `src/world/constants.ts` | World colors and gameplay tuning (`WORM_TUNING`, `RIDE_TUNING`) |
