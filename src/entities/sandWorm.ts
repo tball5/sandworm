@@ -11,6 +11,9 @@ import {
 import type { ModelLibrary, ModelPart } from '../assets/models'
 import type { Outpost } from '../world/outposts'
 import type { SandParticlePool } from '../world/particleSystem'
+import { type BackRing, fallbackProfile, measureRing, type RingProfile, ringTopAt } from './wormBack'
+import { createWormSand } from './wormSand'
+import { createWormSkin } from './wormSkin'
 
 /**
  * Worm life cycle:
@@ -63,6 +66,10 @@ export interface WormMountPose {
   turn: number
   /** Where the rider's lines hook into the worm, a little ahead of the seat */
   anchor: THREE.Vector3
+  /** Height of the worm's solid back at a spot near the rider (-Infinity past its sides) */
+  backAt: (x: number, z: number) => number
+  /** Steepest rise from the seat to the body behind it; the camera looks over that */
+  rearSlope: number
 }
 
 export interface WormCallbacks {
@@ -99,6 +106,8 @@ export interface WormUpdateContext {
 
 export interface SandWorm {
   group: THREE.Group
+  /** Sand pouring off the worm: drawn with the airborne dust, not with the body */
+  sandGroup: THREE.Group
   telemetry: WormTelemetry
   update: (dt: number, time: number, ctx: WormUpdateContext) => void
   /** Hook onto a stunned worm. Returns false if the player is not in reach. */
@@ -220,11 +229,23 @@ const SEGMENT_SPACING = 4.35 // ~200m total length
 const MAX_RADIUS = 10.6 // ~21m diameter
 /** Segment the rider sits on, and the flank range the player can hook onto */
 const MOUNT_SEGMENT_IDX = 6
+/** The rider stands on the raised rear edge of that ring (fraction of a ring from its middle) */
+const SEAT_ALONG = -0.27
+/** Under the rider's boots and trailing cloak: [forward, sideways] metres from the seat */
+const SEAT_FOOTPRINT = [
+  [0, 0], [0, 0.22], [0, -0.22], [0.3, 0.14], [0.3, -0.14], [0.55, 0], [-0.3, 0.14], [-0.3, -0.14], [-0.55, 0],
+]
+/** Every other body ring is turned, so plates don't line up */
+const ringRoll = (i: number) => (i % 2) * 0.31
 const MOUNT_SEGMENT_MIN = 3
 const MOUNT_SEGMENT_MAX = 20
 
-export function createSandWorm(): SandWorm {
+export function createSandWorm(low = false): SandWorm {
   const group = new THREE.Group()
+  const skin = createWormSkin(low)
+  const wormSand = createWormSand(SEGMENT_COUNT, low)
+  /** Particle counts, thinned out on phones */
+  const amountOf = (n: number) => Math.round(low ? n * 0.55 : n)
   const { map, bumpMap, roughnessMap } = createWormArmorTextures()
 
   const armorMat = new THREE.MeshStandardMaterial({
@@ -513,6 +534,22 @@ export function createSandWorm(): SandWorm {
   // BLENDER MODELS: swapped in when public/models/worm.glb has loaded
   // -----------------------------------------------------------------
   let modelsApplied = false
+  // The armour's true surface, so a rider stands on it and nothing sinks in
+  let ringProfile: RingProfile = fallbackProfile
+  let ringRolls = false
+  const _backRing: BackRing = { matrix: new THREE.Matrix4(), radius: 1, length: SEGMENT_SPACING, roll: 0 }
+
+  /** Height of the worm's back at (x, z) on the rings around the seat */
+  const backAt = (x: number, z: number): number => {
+    let top = -Infinity
+    for (let i = MOUNT_SEGMENT_IDX - 2; i <= MOUNT_SEGMENT_IDX + 2; i++) {
+      _backRing.matrix = segments[i].matrix
+      _backRing.radius = segmentRadii[i]
+      _backRing.roll = ringRolls ? ringRoll(i) : 0
+      top = Math.max(top, ringTopAt(_backRing, ringProfile, x, z))
+    }
+    return top
+  }
   const sharedGeometry = new Set<THREE.BufferGeometry>()
   const applyModels = (lib: ModelLibrary) => {
     const seg = lib.get('WormSegment')
@@ -526,6 +563,9 @@ export function createSandWorm(): SandWorm {
     if (modelsApplied || !seg || !joint || !tail || !cowl || !gul || !gum || !petal || !tooth) return
     modelsApplied = true
     for (const p of lib.values()) sharedGeometry.add(p.geometry)
+    for (const p of [seg, joint, tail, cowl, gul, gum, petal]) skin.apply(p.material)
+    ringProfile = measureRing(seg.geometry)
+    ringRolls = true
 
     // Body: one armoured ring + one joint per segment, and the tail on the last one
     for (const part of instancedParts) {
@@ -550,7 +590,7 @@ export function createSandWorm(): SandWorm {
       instancedParts.push({ mesh, segIndex: segs, local })
     }
     const bodySegs = Array.from({ length: SEGMENT_COUNT - 1 }, (_, k) => k + 1)
-    addInstanced(seg, true, bodySegs, (i) => (i % 2) * 0.31)
+    addInstanced(seg, true, bodySegs, ringRoll)
     addInstanced(joint, false, bodySegs, () => 0)
     addInstanced(tail, true, [SEGMENT_COUNT - 1], () => 0)
 
@@ -678,6 +718,7 @@ export function createSandWorm(): SandWorm {
 
   let dustOcclude = 0
   let breachDrama = 0
+  let surfacedFor = 0 // seconds since it came up stunned, still shedding sand
 
   const headWorldPos = new THREE.Vector3(subPos.x, sampleBaseDuneHeight(subPos.x, subPos.y) - 8, subPos.y)
 
@@ -689,6 +730,9 @@ export function createSandWorm(): SandWorm {
   const wakeHist: THREE.Vector2[] = []
   for (let i = 0; i < WAKE_HISTORY; i++) wakeHist.push(new THREE.Vector2())
   let wakeNewest = 0
+  // How high the sand domes over the worm: 1 swimming beneath it. On the surface the body
+  // parts the sand instead, or the dome would wash over whoever is riding
+  let wakeSwell = 1
   const wakeTip = new THREE.Vector2()
   // Long, low bow swell (overlapping bumps read as one ridge) then a collapsing trench
   const WAKE_LAYOUT: { d: number; radius: number; intensity: number }[] = [
@@ -906,6 +950,8 @@ export function createSandWorm(): SandWorm {
       )
     }
 
+    const swellTarget = phase === 'ridden' || phase === 'stunned' ? 0.2 : 1
+    wakeSwell += (swellTarget - wakeSwell) * (1 - Math.exp(-(swellTarget < wakeSwell ? 8 : 1.2) * dt))
     for (let i = 0; i < MAX_WAKE_POINTS; i++) {
       const layout = WAKE_LAYOUT[i]
       sampleWakePath(layout.d, _wakeSample)
@@ -913,7 +959,7 @@ export function createSandWorm(): SandWorm {
       wp.x = _wakeSample.x
       wp.z = _wakeSample.y
       wp.radius = layout.radius * (layout.intensity > 0 ? Math.sqrt(boost) : 1)
-      wp.intensity = layout.intensity * boost
+      wp.intensity = layout.intensity * boost * (layout.intensity > 0 ? wakeSwell : 1)
     }
 
     const surfaceY = sampleBaseDuneHeight(subPos.x, subPos.y)
@@ -1049,6 +1095,8 @@ export function createSandWorm(): SandWorm {
     addCrater(dynamicState, breachOrigin.x, breachOrigin.z, breachDir.x, breachDir.y, 24, 19, 8.5)
     dustOcclude = Math.max(dustOcclude, 0.78)
     callbacks.onBreachErupt(breachOrigin)
+    wormSand.burst(breachOrigin.x, breachBaseY, breachOrigin.z, breachDir.x, breachDir.y, 13, 1)
+    dustWave(breachOrigin.x, breachBaseY, breachOrigin.z, amountOf(38), 0.85, particles)
     if (
       ambush &&
       !ctx.playerOnRock &&
@@ -1058,7 +1106,7 @@ export function createSandWorm(): SandWorm {
       callbacks.onSwallowPlayer()
     }
 
-    for (let k = 0; k < 140; k++) {
+    for (let k = 0; k < amountOf(320); k++) {
       const ang = Math.random() * Math.PI * 2
       const rad = 3 + Math.random() * 14
       const outSpd = 6 + Math.random() * 20
@@ -1074,7 +1122,7 @@ export function createSandWorm(): SandWorm {
         0.95
       )
     }
-    for (let k = 0; k < 42; k++) {
+    for (let k = 0; k < amountOf(48); k++) {
       const ang = Math.random() * Math.PI * 2
       const rad = Math.random() * 16
       particles.emitDust(
@@ -1086,8 +1134,8 @@ export function createSandWorm(): SandWorm {
         Math.sin(ang) * (5 + Math.random() * 12),
         7.5 + Math.random() * 7,
         6.5,
-        4.2 + Math.random() * 2.2,
-        0.56
+        3.8 + Math.random() * 2,
+        0.44
       )
     }
   }
@@ -1309,9 +1357,33 @@ export function createSandWorm(): SandWorm {
     subSpeed = WORM_TUNING.stunSpeedStart
     headDepth = spineTip.y - sampleBaseDuneHeight(spineTip.x, spineTip.z)
     stunTimer = WORM_TUNING.stunDuration
+    surfacedFor = 0
     headWorldPos.copy(spineTip)
     resetWake(subPos.x, subPos.y, subHeading)
     ctx.callbacks.onStunned(headWorldPos)
+  }
+
+  /** A low wall of dust rolling outward along the ground */
+  const dustWave = (x: number, y: number, z: number, count: number, power: number, particles: SandParticlePool) => {
+    for (let k = 0; k < count; k++) {
+      const ang = (k / count) * Math.PI * 2 + Math.random() * 0.12
+      const speed = (17 + Math.random() * 15) * power
+      const from = 12 + Math.random() * 6
+      const px = x + Math.cos(ang) * from
+      const pz = z + Math.sin(ang) * from
+      particles.emitDust(
+        px,
+        Math.max(y, sampleBaseDuneHeight(px, pz)) + 2 + Math.random() * 3,
+        pz,
+        Math.cos(ang) * speed,
+        1.5 + Math.random() * 3.5,
+        Math.sin(ang) * speed,
+        8 + Math.random() * 7,
+        7.5,
+        3.6 + Math.random() * 2.4,
+        0.44
+      )
+    }
   }
 
   const slam = (ctx: WormUpdateContext) => {
@@ -1337,10 +1409,12 @@ export function createSandWorm(): SandWorm {
 
     dustOcclude = 0.92
     callbacks.onBreachSlam(_slamPos)
+    wormSand.burst(slamX, slamY, slamZ, breachDir.x, breachDir.y, 16, 0.9)
 
     // Radial shockwave of sand and dust
-    for (let k = 0; k < 180; k++) {
-      const ang = (k / 180) * Math.PI * 2 + Math.random() * 0.1
+    const grains = amountOf(420)
+    for (let k = 0; k < grains; k++) {
+      const ang = (k / grains) * Math.PI * 2 + Math.random() * 0.1
       const outSpd = 12 + Math.random() * 28
       particles.emitSand(
         slamX + Math.cos(ang) * (6 + Math.random() * 10),
@@ -1354,8 +1428,10 @@ export function createSandWorm(): SandWorm {
         1.0
       )
     }
-    for (let k = 0; k < 56; k++) {
-      const ang = (k / 56) * Math.PI * 2 + Math.random() * 0.2
+    dustWave(slamX, slamY, slamZ, amountOf(56), 1.15, particles)
+    const puffs = amountOf(44)
+    for (let k = 0; k < puffs; k++) {
+      const ang = (k / puffs) * Math.PI * 2 + Math.random() * 0.2
       const spd = 8 + Math.random() * 18
       particles.emitDust(
         slamX + Math.cos(ang) * 10,
@@ -1403,12 +1479,28 @@ export function createSandWorm(): SandWorm {
     }
     syncBodyInstances()
 
+    // Sheets of sand sliding off both flanks, heaviest just after a ring leaves the dune
+    wormSand.updateCurtains((i, out) => {
+      const s = breachArcDist - i * SEGMENT_SPACING
+      const drained = 1 - 0.65 * THREE.MathUtils.smoothstep(s, 50, arcLen)
+      out.amount = s < arcLen ? THREE.MathUtils.smoothstep(s, 3, 16) * drained : 0
+      if (out.amount <= 0) return
+      const e = segments[i].matrix.elements
+      out.position.copy(segments[i].position)
+      out.velocity.set(e[8], e[9], e[10])
+      out.side.set(-breachDir.y, 0, breachDir.x)
+      out.up.crossVectors(out.velocity, out.side).normalize()
+      if (out.up.y < 0) out.up.negate()
+      out.velocity.multiplyScalar(breachSpeed)
+      out.radius = segmentRadii[i] * 1.12
+    })
+
     const mawFlare = arcProgress < 1.0 ? Math.sin(arcProgress * Math.PI) * 0.58 + 0.18 : 0.12
     setMawOpen(mawFlare, time)
 
     // Sand curtains pouring off the airborne body
     if (visibleSegments > 0) {
-      breachSandAccum += dt * 185
+      breachSandAccum += dt * amountOf(420)
       while (breachSandAccum >= 1) {
         breachSandAccum -= 1
         const segIdx = Math.floor(Math.random() * Math.min(SEGMENT_COUNT, 34))
@@ -1429,7 +1521,7 @@ export function createSandWorm(): SandWorm {
         )
       }
 
-      breachDustAccum += dt * 26
+      breachDustAccum += dt * amountOf(28)
       while (breachDustAccum >= 1) {
         breachDustAccum -= 1
         if (Math.random() < 0.6) {
@@ -1444,8 +1536,8 @@ export function createSandWorm(): SandWorm {
               (Math.random() - 0.5) * 8,
               6.5 + Math.random() * 6,
               5.2,
-              3.8 + Math.random() * 1.6,
-              0.45
+              3.0 + Math.random() * 1.4,
+              0.24
             )
           }
         } else {
@@ -1458,8 +1550,8 @@ export function createSandWorm(): SandWorm {
             (Math.random() - 0.5) * 10,
             7.0 + Math.random() * 5,
             6.2,
-            3.6 + Math.random() * 1.8,
-            0.48
+            3.4 + Math.random() * 1.6,
+            0.36
           )
         }
       }
@@ -1517,7 +1609,8 @@ export function createSandWorm(): SandWorm {
       subSpeed += (targetSpeed - subSpeed) * (1 - Math.exp(-1.6 * dt))
       const drain = ctx.throttle > 0 ? RIDE_TUNING.spurDrain : ctx.throttle < 0 ? RIDE_TUNING.reinDrain : 1
       rideEnergy = Math.max(0, rideEnergy - (drain * dt) / RIDE_TUNING.duration)
-      targetDepth = -headRadius * 0.42
+      // High enough that dune crests pass under the rider
+      targetDepth = -headRadius * 0.33
       bob = Math.sin(time * 2.2) * 0.9
       roll = smoothSteer * -0.12
       setMawOpen(0.16, time, 0.03)
@@ -1614,6 +1707,26 @@ export function createSandWorm(): SandWorm {
 
     updateGripMarkers(time)
 
+    // Sand still running off the flanks after it surfaces
+    surfacedFor += dt
+    if (phase === 'stunned' && surfacedFor < 9) {
+      const left = 0.85 * Math.exp(-surfacedFor / 3.5)
+      wormSand.updateCurtains((i, out) => {
+        const seg = segments[i]
+        out.amount = i > 0 && seg.visible ? left : 0
+        if (out.amount <= 0) return
+        const e = seg.matrix.elements
+        out.position.copy(seg.position)
+        out.velocity.set(e[8], e[9], e[10])
+        out.side.set(-e[10], 0, e[8]).normalize()
+        out.up.set(0, 1, 0)
+        out.velocity.multiplyScalar(subSpeed)
+        out.radius = segmentRadii[i] * 1.12
+      })
+    } else {
+      wormSand.hideCurtains()
+    }
+
     // 4. Bow wave and wake
     const wakeBoost = phase === 'ridden' ? 1.0 + (subSpeed / RIDE_TUNING.cruiseSpeed) * 0.4 : 0.8
     updateWake(dt, wakeBoost, dynamicState, particles)
@@ -1633,6 +1746,7 @@ export function createSandWorm(): SandWorm {
   // -----------------------------------------------------------------
   return {
     group,
+    sandGroup: wormSand.group,
     telemetry,
 
     mount() {
@@ -1650,18 +1764,38 @@ export function createSandWorm(): SandWorm {
 
     getMountPose(out) {
       const i = MOUNT_SEGMENT_IDX
-      const p = segments[i].position
-      out.position.set(p.x, p.y + segmentRadii[i] * 1.02, p.z)
       const a = segments[i - 1].position
       const b = segments[i + 1].position
       out.forward.set(a.x - b.x, 0, a.z - b.z)
       if (out.forward.lengthSq() < 1e-6) out.forward.set(Math.cos(subHeading), 0, Math.sin(subHeading))
       out.forward.normalize()
+      const fx = out.forward.x
+      const fz = out.forward.z
+      // Straight up through the ring from its crest, standing on the highest armour
+      // anywhere under the rider's boots
+      const e = segments[i].matrix.elements
+      const lift = segmentRadii[i] * 1.18
+      const along = SEAT_ALONG * SEGMENT_SPACING
+      const x = e[12] + e[8] * along + e[4] * lift
+      const z = e[14] + e[10] * along + e[6] * lift
+      let y = -Infinity
+      for (const [f, s] of SEAT_FOOTPRINT) y = Math.max(y, backAt(x + fx * f - fz * s, z + fz * f + fx * s))
+      if (!Number.isFinite(y)) y = e[13] + e[9] * along + e[5] * lift
+      out.position.set(x, y, z)
       out.velocity.copy(out.forward).multiplyScalar(subSpeed)
       out.turn = phase === 'ridden' ? smoothSteer : 0
-      const ai = Math.max(0, i - 2)
-      const ap = segments[ai].position
-      out.anchor.set(ap.x, ap.y + segmentRadii[ai] * 0.95, ap.z)
+      // Lines hook over the crest two rings ahead
+      const ap = segments[i - 2].matrix.elements
+      const ar = segmentRadii[i - 2] * 1.15
+      out.anchor.set(ap[12] + ap[8] * along + ap[4] * ar, ap[13] + ap[9] * along + ap[5] * ar, ap[14] + ap[10] * along + ap[6] * ar)
+      out.backAt = backAt
+      let slope = -1
+      for (let k = i + 1; k <= i + 6; k++) {
+        const q = segments[k].position
+        const d = Math.hypot(q.x - x, q.z - z)
+        if (d > 1) slope = Math.max(slope, (q.y + segmentRadii[k] * 1.2 - y) / d)
+      }
+      out.rearSlope = slope
     },
 
     update(dt, time, ctx) {
@@ -1674,6 +1808,7 @@ export function createSandWorm(): SandWorm {
         if (c.depth > 0.01) c.depth = Math.max(0, c.depth - clampedDt * 0.085)
       }
       dustOcclude = Math.max(0, dustOcclude - clampedDt * 0.13)
+      wormSand.update(clampedDt, time, dustOcclude)
 
       if (phase === 'patrol' || phase === 'listening' || phase === 'approaching' || phase === 'hunting') {
         updateUnderground(clampedDt, ctx)
@@ -1720,6 +1855,8 @@ export function createSandWorm(): SandWorm {
     applyModels,
 
     dispose() {
+      skin.dispose()
+      wormSand.dispose()
       // Loaded model geometry/materials are shared (cached) and stay alive
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh && !sharedGeometry.has(obj.geometry)) obj.geometry.dispose()

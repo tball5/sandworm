@@ -674,6 +674,8 @@ export function createPlayerCharacter(): PlayerCharacter {
     rideLean += (mount.turn - rideLean) * (1 - Math.exp(-7 * dt))
     const k = Math.min(1, Math.abs(rideLean))
     group.rotation.z = rideLean * 0.85
+    // Leaning tips the low boot down past the pivot; stand that much higher
+    group.position.y += Math.abs(Math.sin(group.rotation.z)) * 0.17
 
     const sway = Math.sin(time * 2.2) * 0.04 * (1 - k)
     hips.position.y = 0.7 + k * 0.16 + Math.sin(time * 4.4) * 0.02
@@ -702,6 +704,27 @@ export function createPlayerCharacter(): PlayerCharacter {
     // Cloak streams straight back in the headwind
     updateCloth(cloakMesh.geometry, cloakBasePos, sway * 2, -0.9, time * 1.6, 0.16, 1.0, 0)
     updateCloth(scarfMesh.geometry, scarfBasePos, sway * 3, -1.3, time * 2.1, 0.24, 1.25, 2.4)
+    layOnBack(cloakMesh, mount.backAt)
+    layOnBack(scarfMesh, mount.backAt)
+  }
+
+  const _clothPoint = new THREE.Vector3()
+  const _clothInverse = new THREE.Matrix4()
+  /** Cloth that would hang into the worm's back lies on top of it instead. */
+  const layOnBack = (mesh: THREE.Mesh, backAt: WormMountPose['backAt']) => {
+    const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute
+    _clothInverse.copy(mesh.matrixWorld).invert()
+    let moved = false
+    for (let i = 0; i < pos.count; i++) {
+      _clothPoint.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld)
+      const floor = backAt(_clothPoint.x, _clothPoint.z) + 0.05
+      if (_clothPoint.y >= floor) continue
+      _clothPoint.y = floor
+      _clothPoint.applyMatrix4(_clothInverse)
+      pos.setXYZ(i, _clothPoint.x, _clothPoint.y, _clothPoint.z)
+      moved = true
+    }
+    if (moved) pos.needsUpdate = true
   }
 
   /** Cloak and scarf whipped by the wind relative to the body. */

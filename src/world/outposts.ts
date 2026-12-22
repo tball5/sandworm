@@ -344,7 +344,7 @@ function buildBoulder(
 // -----------------------------------------------------------------
 export interface OutpostSystem {
   group: THREE.Group
-  update: (playerPos: THREE.Vector3, time: number, dustOcclude: number) => void
+  update: (playerPos: THREE.Vector3, time: number) => void
   dispose: () => void
 }
 
@@ -442,8 +442,7 @@ export function createOutpostSystem(low = false): OutpostSystem {
 
   return {
     group,
-    update(playerPos, time, dustOcclude) {
-      materials.setDust(dustOcclude)
+    update(playerPos, time) {
       outpostsNear(playerPos.x, playerPos.z, VISIBLE_RANGE, near)
       const keep = new Set<string>()
       for (const o of near) {

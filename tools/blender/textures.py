@@ -127,6 +127,31 @@ def rock_detail(path, size=512, seed=23):
     Image.fromarray(img).save(path, quality=86)
 
 
+def worm_hide(path, size=512, seed=41):
+    """Old, dry hide for the worm: creases running round the body, small cracked
+    scales between them, scars and pores. Normal in red/green, height in blue."""
+    rng = np.random.default_rng(seed)
+    ys, xs = np.mgrid[0:size, 0:size]
+
+    def bend(field, wx, wy):
+        return field[(ys + wy).astype(int) % size, (xs + wx).astype(int) % size]
+
+    wx, wy = _fbm(size, 1.6, rng) * 8, _fbm(size, 1.8, rng) * 12
+    # Long creases across the body (cells stretched round the girth, which is X)
+    a1, a2 = _voronoi(size, 34, rng, stretch=(0.45, 1.7))
+    creases = bend(np.clip((a2 - a1) * 16.0, 0, 1), wx, wy)
+    b1, b2 = _voronoi(size, 260, rng, stretch=(0.8, 1.2))
+    scales = bend(np.clip((b2 - b1) * 42.0, 0, 1), wy * 0.6, wx * 0.6)
+    broad = _fbm(size, 1.7, rng)
+    rough = _fbm(size, 0.9, rng)
+    pores = np.clip(_fbm(size, 0.5, rng) - 1.8, 0, None)
+    height = np.sqrt(creases) * 0.85 + np.sqrt(scales) * 0.3 + broad * 0.3 + rough * 0.09 - pores * 0.35
+    img = _to_normal(height, 3.0)
+    lo, hi = np.percentile(height, [1, 99])
+    img[..., 2] = (np.clip((height - lo) / (hi - lo), 0, 1) * 255).astype(np.uint8)
+    Image.fromarray(img).save(path, quality=80)
+
+
 def build_all():
     os.makedirs(BUILD_DIR, exist_ok=True)
     chitin = os.path.join(BUILD_DIR, 'chitin_n.png')
