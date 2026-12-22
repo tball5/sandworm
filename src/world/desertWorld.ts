@@ -17,6 +17,7 @@ import { createPostEffects, DUST_LAYER } from './postEffects'
 import { createSandParticlePool } from './particleSystem'
 import { createResolutionScaler, detectQuality } from './quality'
 import { createSkyAtmosphere } from './skyAtmosphere'
+import { setHazeDust } from './surfaceHaze'
 
 /** What the primary action (E key / action button) does right now. */
 export type PrimaryActionKind =
@@ -147,11 +148,11 @@ export function createDesertWorld(
   const sky = createSkyAtmosphere()
   const terrain = createDesertTerrain(quality)
   const motion = createDesertMotionSystem(quality.low)
-  const particles = createSandParticlePool()
+  const particles = createSandParticlePool(quality.low)
   const player = createPlayerCharacter()
   const camController = createThirdPersonCamera()
   const sandPump = createSandPump()
-  const sandWorm = createSandWorm()
+  const sandWorm = createSandWorm(quality.low)
   const footprints = createFootprints()
   let printStride = 0
   let printSide = 1
@@ -178,12 +179,13 @@ export function createDesertWorld(
   scene.add(player.group)
   scene.add(sandPump.group)
   scene.add(sandWorm.group)
+  scene.add(sandWorm.sandGroup)
   scene.add(footprints.mesh)
   scene.add(outposts.group)
 
   // Airborne dust sits on its own layer, so post effects can shade the scene beneath it
   camera.layers.enable(DUST_LAYER)
-  for (const group of [motion.group, particles.group]) {
+  for (const group of [motion.group, particles.group, sandWorm.sandGroup]) {
     group.traverse((obj) => obj.layers.set(DUST_LAYER))
   }
   let postEffects = quality.postEffects ? createPostEffects(renderer, scene, camera) : null
@@ -519,6 +521,8 @@ export function createDesertWorld(
     velocity: new THREE.Vector3(),
     turn: 0,
     anchor: new THREE.Vector3(),
+    backAt: () => -Infinity,
+    rearSlope: 0,
   }
 
   // Light-space basis is constant because the sun never moves
@@ -675,7 +679,8 @@ export function createDesertWorld(
         ? _mountPose.forward
         : player.isGliding
           ? _glideForward.set(Math.sin(player.facingYaw), 0, Math.cos(player.facingYaw))
-          : null
+          : null,
+      riding ? _mountPose.rearSlope : 0
     )
 
     // 5. Sun shadow frustum follows the action, snapped to whole shadow-map texels
@@ -702,7 +707,8 @@ export function createDesertWorld(
     sunLight.intensity = 3.4 * (1.0 - tele.dustOcclude * 0.48)
 
     // 6. Terrain, outposts, sky, ambient motion, particles
-    outposts.update(player.position, elapsed, tele.dustOcclude)
+    setHazeDust(tele.dustOcclude)
+    outposts.update(player.position, elapsed)
     sky.update(camera.position, elapsed, tele.dustOcclude)
     terrain.update(player.position, elapsed, dynamicState, tele.dustOcclude)
     footprints.update(elapsed)

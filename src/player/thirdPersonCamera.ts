@@ -21,7 +21,9 @@ export interface ThirdPersonCameraController {
     breachDrama: number,
     ground: Ground,
     /** Worm heading while riding; the camera pulls back and swings in behind it */
-    rideForward: THREE.Vector3 | null
+    rideForward: THREE.Vector3 | null,
+    /** Riding: how steeply the worm's body rises behind the rider; the camera stays above it */
+    rearSlope?: number
   ) => void
 }
 
@@ -94,7 +96,7 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
       pitch += (desiredPitch - pitch) * k
     },
 
-    update(dt, time, camera, playerPos, playerSpeed, breachDrama, ground, rideForward) {
+    update(dt, time, camera, playerPos, playerSpeed, breachDrama, ground, rideForward, rearSlope = 0) {
       const clampedDt = Math.min(dt, 0.05)
 
       // Riding: ease in behind the worm so steering stays readable. Mouse look still
@@ -106,7 +108,10 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
         while (dYaw > Math.PI) dYaw -= Math.PI * 2
         while (dYaw < -Math.PI) dYaw += Math.PI * 2
         yaw += dYaw * (1.0 - Math.exp(-1.8 * clampedDt))
-        pitch += (0.3 - pitch) * (1.0 - Math.exp(-1.2 * clampedDt))
+        // High enough to look over the body behind, whatever dune it is climbing
+        const clear = Math.min(0.95, Math.atan(Math.max(rearSlope, 0)) + 0.16)
+        const ridePitch = Math.max(0.34, clear)
+        pitch += (ridePitch - pitch) * (1.0 - Math.exp(-(pitch < clear ? 4 : 1.2) * clampedDt))
       }
 
       // Smoothly track character with a subtle cinematic over-the-shoulder vertical lift
@@ -127,7 +132,7 @@ export function createThirdPersonCamera(): ThirdPersonCameraController {
         targetDistance +
         Math.min(playerSpeed * 0.14, 2.2) +
         breachDrama * 4.5 +
-        rideBlend * 9.0
+        rideBlend * 5.0
       currentDistance +=
         (dynamicDist - currentDistance) * (1.0 - Math.exp(-5.0 * clampedDt))
 

@@ -43,8 +43,9 @@ Walk softly on the sand: the worm hears running feet. Rock outposts are safe.
   On computers, objects get soft contact shading where they meet the ground, and the sun glows.
 - **Third-person explorer**: grounded movement, slip-face sand gliding, jumping, cloth-simulated
   cloak and scarf, orbit camera with terrain collision and seismic camera shake.
-- **The worm**: patrols underground with a rolling sand swell, breaches with sand curtains and
+- **The worm**: patrols underground with a rolling sand swell, breaches with sand pouring off its body and
   sun-dimming dust, carves trenches that slowly refill, and can be ridden after a breach.
+  Its back is solid: the rider stands on the armour exactly as drawn, measured from the model.
 - **Blender-built models**: the worm (armoured body rings, crusted plates, ribbed gullet, jaw petals
   and hooked teeth) and a skinned, hooded rider, built by script in Blender with baked ambient
   occlusion. Compressed to ~0.7 MB together and streamed in after start-up, so the game opens
@@ -110,7 +111,7 @@ python3 -m venv .venv-blender && .venv-blender/bin/pip install bpy pillow
 BLENDER_PY=.venv-blender/bin/python tools/blender/build.sh
 ```
 
-`build.sh` runs `build_worm.py` and `build_rider.py` (the sand ripple and rock textures in `public/textures/`
+`build.sh` runs `build_worm.py` and `build_rider.py` (the sand ripple, rock and worm hide textures in `public/textures/`
 come from `textures.py`), then compresses the files with
 `gltf-transform` (meshopt + WebP). `tools/blender/preview.html` (open it through `npm run dev` at
 `/sandworm/tools/blender/preview.html?file=worm` or `?file=rider`) shows a model on its own.
@@ -121,6 +122,9 @@ come from `textures.py`), then compresses the files with
 | --- | --- |
 | `src/world/desertWorld.ts` | Renderer, input, main loop, primary-action rules, HUD snapshot |
 | `src/entities/sandWorm.ts` | Worm model and state machine (patrol / listening / hunting → breach → stunned → ridden → diving) |
+| `src/entities/wormBack.ts` | Solid surface of the worm's back, for the rider to stand on |
+| `src/entities/wormSkin.ts` | Creased hide and caked sand on the worm's materials |
+| `src/entities/wormSand.ts` | Sand curtains off the body and the splash at eruption and slam |
 | `src/entities/sandPump.ts` | The thumper |
 | `src/player/character.ts` | Explorer movement, animation and riding pose |
 | `src/player/thirdPersonCamera.ts` | Orbit / riding camera, shake, terrain collision |
