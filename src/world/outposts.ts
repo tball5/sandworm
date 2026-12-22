@@ -8,6 +8,7 @@ import {
   sampleRenderedDuneHeight,
   terrainAnchor,
 } from './duneMath'
+import { createRockMaterials } from './rockMaterial'
 
 /**
  * Rock outposts: flat-topped mesas scattered over the endless desert, one per grid
@@ -343,17 +344,20 @@ function buildBoulder(
 // -----------------------------------------------------------------
 export interface OutpostSystem {
   group: THREE.Group
-  update: (playerPos: THREE.Vector3, time: number) => void
+  update: (playerPos: THREE.Vector3, time: number, dustOcclude: number) => void
   dispose: () => void
 }
 
 const VISIBLE_RANGE = 1200
 
-export function createOutpostSystem(): OutpostSystem {
+export function createOutpostSystem(low = false): OutpostSystem {
   const group = new THREE.Group()
-  const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0, flatShading: true })
+  const materials = createRockMaterials(low)
+  const rockMat = materials.stone
   const poleMat = new THREE.MeshStandardMaterial({ color: '#3a2a1e', roughness: 0.8 })
   const flagMat = new THREE.MeshStandardMaterial({ color: '#b2442a', roughness: 0.9, side: THREE.DoubleSide })
+  materials.addHaze(poleMat)
+  materials.addHaze(flagMat)
   const poleGeo = new THREE.CylinderGeometry(0.12, 0.16, 12, 6)
   poleGeo.translate(0, 6, 0)
   const flagGeo = new THREE.PlaneGeometry(3.2, 1.6, 6, 1)
@@ -438,7 +442,8 @@ export function createOutpostSystem(): OutpostSystem {
 
   return {
     group,
-    update(playerPos, time) {
+    update(playerPos, time, dustOcclude) {
+      materials.setDust(dustOcclude)
       outpostsNear(playerPos.x, playerPos.z, VISIBLE_RANGE, near)
       const keep = new Set<string>()
       for (const o of near) {
@@ -458,7 +463,7 @@ export function createOutpostSystem(): OutpostSystem {
     dispose() {
       for (const b of built.values()) b.rockGeo.dispose()
       built.clear()
-      rockMat.dispose()
+      materials.dispose()
       poleMat.dispose()
       flagMat.dispose()
       poleGeo.dispose()

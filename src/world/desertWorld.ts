@@ -7,11 +7,13 @@ import { createThirdPersonCamera } from '../player/thirdPersonCamera'
 import { loadModels } from '../assets/models'
 import { RIDE_TUNING, SUN_DIR, WORLD_COLORS, WORM_TUNING } from './constants'
 import { createDesertEnvironment } from './environmentMap'
+import { EXPOSURE } from './displayColor'
 import { createFootprints } from './footprints'
 import { createDesertMotionSystem } from './desertMotion'
 import { createDesertTerrain } from './desertTerrain'
 import { computeRelativeBearingRad, createDynamicTerrainState, sampleDuneHeight } from './duneMath'
 import { createGround, createOutpostSystem, nearestOutpost } from './outposts'
+import { createPostEffects, DUST_LAYER } from './postEffects'
 import { createSandParticlePool } from './particleSystem'
 import { createResolutionScaler, detectQuality } from './quality'
 import { createSkyAtmosphere } from './skyAtmosphere'
@@ -98,7 +100,7 @@ export function createDesertWorld(
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 1.08
+  renderer.toneMappingExposure = EXPOSURE
   renderer.outputColorSpace = THREE.SRGBColorSpace
   container.appendChild(renderer.domElement)
 
@@ -141,7 +143,7 @@ export function createDesertWorld(
   // -----------------------------------------------------------------
   const dynamicState = createDynamicTerrainState()
   const ground = createGround(dynamicState, quality.terrainSegments)
-  const outposts = createOutpostSystem()
+  const outposts = createOutpostSystem(quality.low)
   const sky = createSkyAtmosphere()
   const terrain = createDesertTerrain(quality)
   const motion = createDesertMotionSystem(quality.low)
@@ -178,6 +180,16 @@ export function createDesertWorld(
   scene.add(sandWorm.group)
   scene.add(footprints.mesh)
   scene.add(outposts.group)
+
+  // Airborne dust sits on its own layer, so post effects can shade the scene beneath it
+  camera.layers.enable(DUST_LAYER)
+  for (const group of [motion.group, particles.group]) {
+    group.traverse((obj) => obj.layers.set(DUST_LAYER))
+  }
+  let postEffects = quality.postEffects ? createPostEffects(renderer, scene, camera) : null
+  const resizeEffects = (pixelRatio: number) =>
+    postEffects?.setSize(container.clientWidth, Math.max(container.clientHeight, 1), pixelRatio)
+  resizeEffects(quality.maxPixelRatio)
 
   // Start on the outpost at the origin, overlooking the sand
   const startOutpost = nearestOutpost(0, 0)
@@ -449,11 +461,15 @@ export function createDesertWorld(
   const applyPixelRatio = (pixelRatio: number) => {
     renderer.setPixelRatio(pixelRatio)
     renderer.setSize(container.clientWidth, Math.max(container.clientHeight, 1))
+    resizeEffects(pixelRatio)
     particles.setPixelRatio(pixelRatio)
     motion.setPixelRatio(pixelRatio)
   }
   // Drops the resolution when frames run slow (phones, weak laptops), raises it back with headroom
-  const resolution = createResolutionScaler(quality, applyPixelRatio)
+  const resolution = createResolutionScaler(quality, applyPixelRatio, () => {
+    postEffects?.dispose()
+    postEffects = null
+  })
 
   const onResize = () => {
     const w = container.clientWidth
@@ -463,6 +479,7 @@ export function createDesertWorld(
     camera.updateProjectionMatrix()
     renderer.setPixelRatio(pixelRatio)
     renderer.setSize(w, h)
+    resizeEffects(pixelRatio)
     particles.setPixelRatio(pixelRatio)
     motion.setPixelRatio(pixelRatio)
   }
@@ -685,7 +702,7 @@ export function createDesertWorld(
     sunLight.intensity = 3.4 * (1.0 - tele.dustOcclude * 0.48)
 
     // 6. Terrain, outposts, sky, ambient motion, particles
-    outposts.update(player.position, elapsed)
+    outposts.update(player.position, elapsed, tele.dustOcclude)
     sky.update(camera.position, elapsed, tele.dustOcclude)
     terrain.update(player.position, elapsed, dynamicState, tele.dustOcclude)
     footprints.update(elapsed)
@@ -720,7 +737,8 @@ export function createDesertWorld(
     // 7. Audio
     sound.updateContinuous(elapsed, player.position.y, tele.tremorIntensity, tele.breachDrama, player.isSliding)
 
-    renderer.render(scene, camera)
+    if (postEffects) postEffects.render()
+    else renderer.render(scene, camera)
 
     // 8. HUD snapshot (~15 Hz)
     hudAccum += dt
@@ -800,6 +818,7 @@ export function createDesertWorld(
       disposed = true
       footprints.dispose()
       environment.dispose()
+      postEffects?.dispose()
       cancelAnimationFrame(animFrameId)
       timer.dispose()
       window.removeEventListener('keydown', onKeyDown)

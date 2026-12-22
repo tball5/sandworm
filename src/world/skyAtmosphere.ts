@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { SUN_DIR, WORLD_COLORS } from './constants'
+import { DISPLAY_COLOR_GLSL, HAZE_GLSL } from './displayColor'
 
 export interface SkyAtmosphere {
   mesh: THREE.Mesh
@@ -51,6 +52,9 @@ export function createSkyAtmosphere(): SkyAtmosphere {
 
       varying vec3 vDir;
 
+      ${DISPLAY_COLOR_GLSL}
+      ${HAZE_GLSL}
+
       float hash21(vec2 p) {
         p = fract(p * vec2(123.34, 456.21));
         p += dot(p, p + 45.32);
@@ -81,6 +85,8 @@ export function createSkyAtmosphere(): SkyAtmosphere {
 
       void main() {
         vec3 dir = normalize(vDir);
+        // Below the horizon the sky keeps its horizon colour, which distant dunes fade into
+        dir.y = max(dir.y, 0.0);
         float h = clamp(dir.y, 0.0, 1.0);
 
         // Pale dusty blue zenith -> bleached desert mid-sky -> warm amber/ochre horizon
@@ -104,22 +110,16 @@ export function createSkyAtmosphere(): SkyAtmosphere {
         }
 
         // Blazing sun disc + atmospheric Mie scatter halo
-        float sunHalo = pow(sunDot, 12.0) * 0.48 + pow(sunDot, 72.0) * 0.95;
-        float sunDisc = smoothstep(0.9985, 0.99945, sunDot);
-        float sunVisibility = 1.0 - clamp(uDustOcclude * 0.62, 0.0, 0.72);
-        sky += uSunColor * sunHalo * sunVisibility;
+        float sunDisc = smoothstep(0.9991, 0.9995, sunDot);
+        float sunVisibility = sunVisibilityIn(uDustOcclude);
+        sky += sunHalo(sunDot) * sunVisibility;
         sky = mix(sky, vec3(1.55, 1.42, 1.18), sunDisc * sunVisibility);
 
         // Breach dust-cloud sky dimming & ochre air wash
-        vec3 breachDustSky = vec3(0.76, 0.54, 0.32);
-        sky = mix(sky, breachDustSky, clamp(uDustOcclude * 0.48, 0.0, 0.55) * (1.0 - smoothstep(0.2, 0.9, h) * 0.4));
+        sky = dustWash(sky, uDustOcclude, 1.0 - smoothstep(0.2, 0.9, h) * 0.4);
 
-        // Lower hemisphere matches horizon haze seamlessly
-        if (dir.y < 0.0) {
-          sky = mix(uHorizonColor, vec3(0.68, 0.47, 0.28), smoothstep(0.0, -0.35, dir.y));
-        }
-
-        gl_FragColor = vec4(sky, 1.0);
+        // The disc is far brighter than the sky, which is what makes it glow with post effects
+        gl_FragColor = vec4(paintDisplay(sky) * (1.0 + 2.5 * sunDisc * sunVisibility), 1.0);
       }
     `,
   })

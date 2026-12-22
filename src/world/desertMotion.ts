@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { SUN_DIR, WIND_DIR } from './constants'
 import { type DynamicTerrainState, sampleCrestFactor, sampleDuneHeight } from './duneMath'
+import { DISPLAY_COLOR_GLSL } from './displayColor'
 
 export interface DesertMotionSystem {
   group: THREE.Group
@@ -79,6 +80,7 @@ export function createDesertMotionSystem(low = false): DesertMotionSystem {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DISPLAY_COLOR_GLSL}
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform float uDustOcclude;
@@ -126,7 +128,7 @@ export function createDesertMotionSystem(low = false): DesertMotionSystem {
         vec3 col = mix(vec3(0.92, 0.75, 0.50), vec3(1.15, 0.98, 0.72), forwardScatter * 0.65);
         col *= (1.0 - uDustOcclude * 0.3);
 
-        gl_FragColor = vec4(col, alpha);
+        gl_FragColor = vec4(paintDisplay(col), alpha);
       }
     `,
   })
@@ -209,6 +211,7 @@ export function createDesertMotionSystem(low = false): DesertMotionSystem {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DISPLAY_COLOR_GLSL}
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform float uDustOcclude;
@@ -249,7 +252,7 @@ export function createDesertMotionSystem(low = false): DesertMotionSystem {
         vec3 viewDir = normalize(vWorldPos - cameraPosition);
         float sunBoost = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 3.0);
         vec3 col = mix(vec3(0.86, 0.67, 0.44), vec3(1.08, 0.88, 0.62), sunBoost * 0.6);
-        gl_FragColor = vec4(col, alpha);
+        gl_FragColor = vec4(paintDisplay(col), alpha);
       }
     `,
   })
@@ -343,6 +346,7 @@ export function createDesertMotionSystem(low = false): DesertMotionSystem {
       }
     `,
     fragmentShader: /* glsl */ `
+      ${DISPLAY_COLOR_GLSL}
       uniform float uDustOcclude;
       varying float vAlpha;
       varying float vGlint;
@@ -354,7 +358,7 @@ export function createDesertMotionSystem(low = false): DesertMotionSystem {
         float soft = pow(1.0 - r2 * 4.0, 1.8);
         vec3 col = mix(vec3(0.95, 0.80, 0.58), vec3(1.35, 1.18, 0.86), vGlint * 0.55);
         col *= (1.0 - uDustOcclude * 0.22);
-        gl_FragColor = vec4(col, soft * vAlpha * (1.0 + uDustOcclude * 0.5));
+        gl_FragColor = vec4(paintDisplay(col), soft * vAlpha * (1.0 + uDustOcclude * 0.5));
       }
     `,
   })
