@@ -11,6 +11,9 @@ export type PumpStatus = 'carried' | 'active' | 'buried'
 
 export interface SandPump {
   group: THREE.Group
+  /** The beacon's glow. Always in the scene, dark while there's no pump: adding or removing a
+   * light makes every lit material rebuild its shader, a visible stutter. Null on phones. */
+  light: THREE.PointLight | null
   position: THREE.Vector3
   status: PumpStatus
   activeTime: number
@@ -120,7 +123,7 @@ function createWeatheredMetalTexture(): {
   return { map, bumpMap }
 }
 
-export function createSandPump(): SandPump {
+export function createSandPump(low = false): SandPump {
   const group = new THREE.Group()
   group.visible = false
 
@@ -274,9 +277,12 @@ export function createSandPump(): SandPump {
   beaconCage.position.y = 2.72
   pistonGroup.add(beaconCage)
 
-  const beaconLight = new THREE.PointLight('#ff8f28', 4.5, 14, 1.8)
-  beaconLight.position.y = 2.78
-  pistonGroup.add(beaconLight)
+  const light = low ? null : new THREE.PointLight('#ff8f28', 0, 14, 1.8)
+  const setGlow = (intensity: number) => {
+    if (!light) return
+    light.intensity = intensity
+    beaconCage.getWorldPosition(light.position)
+  }
 
   // State
   const position = new THREE.Vector3()
@@ -306,6 +312,7 @@ export function createSandPump(): SandPump {
 
   return {
     group,
+    light,
     position,
     get status() {
       return status
@@ -334,6 +341,7 @@ export function createSandPump(): SandPump {
       status = 'carried'
       activeTime = 0
       group.visible = false
+      setGlow(0)
     },
 
     bury() {
@@ -363,9 +371,10 @@ export function createSandPump(): SandPump {
         // Tilt sharply as displaced sand buries the machine
         assembly.rotation.z += (0.58 - assembly.rotation.z) * Math.min(1, dt * 3.5)
         beaconMat.emissiveIntensity = Math.max(0, beaconMat.emissiveIntensity - dt * 3.0)
-        beaconLight.intensity = beaconMat.emissiveIntensity * 2.5
+        setGlow(beaconMat.emissiveIntensity * 2.5)
         if (buryProgress >= 0.99) {
           group.visible = false
+          setGlow(0)
         }
         return
       }
@@ -470,7 +479,7 @@ export function createSandPump(): SandPump {
         ? 0.7 + Math.exp(-(phase - 0.8) * 14) * 2.4
         : 0.45 + phase * 0.7
       beaconMat.emissiveIntensity = pulse
-      beaconLight.intensity = pulse * 2.8
+      setGlow(pulse * 2.8)
 
       // Keep pump seated tightly in the shifting/draining funnel sand
       alignToTerrain(position.x, position.z, dynamicState)

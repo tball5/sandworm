@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { SUN_DIR } from '../world/constants'
 import { DISPLAY_COLOR_GLSL } from '../world/displayColor'
+import { DUST_NOISE_SCALE, dustNoiseTexture } from '../world/dustNoise'
 
 /**
  * Falling sheets of sand for the breach: curtains pouring off the airborne body, and the
@@ -50,16 +51,9 @@ const SHEET_FRAGMENT = /* glsl */ `
   varying float vEdge; // 0 at a sheet's ragged rim .. 1 inside it
   varying vec3 vPos;
 
-  float hash21(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.5);
-    return fract(p.x * p.y);
-  }
+  uniform sampler2D uNoise;
   float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+    return texture2D(uNoise, p * ${DUST_NOISE_SCALE}).a;
   }
 
   void main() {
@@ -93,6 +87,7 @@ const CROWN_EMIT = 1.5
 export function createWormSand(ringCount: number, low: boolean): WormSand {
   const group = new THREE.Group()
   const shared = {
+    uNoise: { value: dustNoiseTexture() },
     uTime: { value: 0 },
     uDust: { value: 0 },
     uSunDir: { value: SUN_DIR.clone() },

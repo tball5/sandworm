@@ -9,6 +9,8 @@ const CLEAR_WITHIN = 130
 export interface WormSkin {
   /** Add creased hide and caked sand to one of the worm model's materials */
   apply: (material: THREE.MeshStandardMaterial) => void
+  /** Settles once the texture has loaded (or failed to) */
+  ready: Promise<void>
   dispose: () => void
 }
 
@@ -22,9 +24,17 @@ export function createWormSkin(low: boolean): WormSkin {
     uHideOn: { value: 0 },
   }
   // Baked hide detail (tools/blender/textures.py): normal in rg, height in b
-  const hide = new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}textures/worm_hide.webp`, () => {
-    uniforms.uHideOn.value = 1
-  })
+  let settle = () => {}
+  const ready = new Promise<void>((resolve) => (settle = resolve))
+  const hide = new THREE.TextureLoader().load(
+    `${import.meta.env.BASE_URL}textures/worm_hide.webp`,
+    () => {
+      uniforms.uHideOn.value = 1
+      settle()
+    },
+    undefined,
+    () => settle()
+  )
   hide.wrapS = THREE.RepeatWrapping
   hide.wrapT = THREE.RepeatWrapping
   hide.anisotropy = low ? 2 : 8
@@ -98,6 +108,7 @@ export function createWormSkin(low: boolean): WormSkin {
 
   const applied = new Set<THREE.Material>()
   return {
+    ready,
     apply(material) {
       if (applied.has(material)) return
       applied.add(material)

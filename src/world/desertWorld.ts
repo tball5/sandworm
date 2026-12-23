@@ -18,6 +18,7 @@ import { createSandParticlePool } from './particleSystem'
 import { createResolutionScaler, detectQuality } from './quality'
 import { createSkyAtmosphere } from './skyAtmosphere'
 import { setHazeDust } from './surfaceHaze'
+import { warmUp } from './warmUp'
 
 /** What the primary action (E key / action button) does right now. */
 export type PrimaryActionKind =
@@ -151,7 +152,7 @@ export function createDesertWorld(
   const particles = createSandParticlePool(quality.low)
   const player = createPlayerCharacter()
   const camController = createThirdPersonCamera()
-  const sandPump = createSandPump()
+  const sandPump = createSandPump(quality.low)
   const sandWorm = createSandWorm(quality.low)
   const footprints = createFootprints()
   let printStride = 0
@@ -160,12 +161,12 @@ export function createDesertWorld(
   let lastPrintZ = 0
   // Blender models stream in after start-up; the built-in shapes show until then
   let disposed = false
-  loadModels('worm')
+  const wormLoaded = loadModels('worm')
     .then((file) => {
       if (!disposed) sandWorm.applyModels(file.parts)
     })
     .catch((err) => console.warn('Worm model failed to load; keeping built-in shapes', err))
-  loadModels('rider')
+  const riderLoaded = loadModels('rider')
     .then((file) => {
       if (!disposed) player.applyModels(file)
     })
@@ -178,6 +179,7 @@ export function createDesertWorld(
   scene.add(particles.group)
   scene.add(player.group)
   scene.add(sandPump.group)
+  if (sandPump.light) scene.add(sandPump.light)
   scene.add(sandWorm.group)
   scene.add(sandWorm.sandGroup)
   scene.add(footprints.mesh)
@@ -473,6 +475,13 @@ export function createDesertWorld(
     postEffects = null
   })
 
+  // Get everything onto the graphics card while the title screen is up. Otherwise it all
+  // happens the moment the worm bursts out, and the game stutters right then.
+  let warmUpPending = false
+  void Promise.all([wormLoaded, riderLoaded, sandWorm.texturesReady]).then(() => {
+    warmUpPending = !disposed
+  })
+
   const onResize = () => {
     const w = container.clientWidth
     const h = Math.max(container.clientHeight, 1)
@@ -520,7 +529,7 @@ export function createDesertWorld(
     forward: new THREE.Vector3(0, 0, 1),
     velocity: new THREE.Vector3(),
     turn: 0,
-    anchor: new THREE.Vector3(),
+    anchors: [new THREE.Vector3(), new THREE.Vector3()],
     backAt: () => -Infinity,
     rearSlope: 0,
   }
@@ -743,6 +752,10 @@ export function createDesertWorld(
     // 7. Audio
     sound.updateContinuous(elapsed, player.position.y, tele.tremorIntensity, tele.breachDrama, player.isSliding)
 
+    if (warmUpPending) {
+      warmUpPending = false
+      warmUp(renderer, scene, camera, postEffects)
+    }
     if (postEffects) postEffects.render()
     else renderer.render(scene, camera)
 

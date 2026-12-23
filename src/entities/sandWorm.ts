@@ -64,8 +64,9 @@ export interface WormMountPose {
   velocity: THREE.Vector3
   /** -1..1 how hard the rider is turning the worm (right positive), smoothed */
   turn: number
-  /** Where the rider's lines hook into the worm, a little ahead of the seat */
-  anchor: THREE.Vector3
+  /** Where the rider's two lines hook into the worm: ahead of the seat, one on each side of
+   * its back (the rider's -x side first) */
+  anchors: [THREE.Vector3, THREE.Vector3]
   /** Height of the worm's solid back at a spot near the rider (-Infinity past its sides) */
   backAt: (x: number, z: number) => number
   /** Steepest rise from the seat to the body behind it; the camera looks over that */
@@ -106,6 +107,8 @@ export interface WormUpdateContext {
 
 export interface SandWorm {
   group: THREE.Group
+  /** Settles once the worm's textures have loaded (or failed to) */
+  texturesReady: Promise<void>
   /** Sand pouring off the worm: drawn with the airborne dust, not with the body */
   sandGroup: THREE.Group
   telemetry: WormTelemetry
@@ -231,6 +234,12 @@ const MAX_RADIUS = 10.6 // ~21m diameter
 const MOUNT_SEGMENT_IDX = 6
 /** The rider stands on the raised rear edge of that ring (fraction of a ring from its middle) */
 const SEAT_ALONG = -0.27
+/** Seconds after surfacing when the grips work no matter what */
+const BACK_CLEAR_TIMEOUT = 5
+/** The rider's hooks: which ring, how far along it, and how far round from the crest (radians) */
+const HOOK_SEGMENT_IDX = MOUNT_SEGMENT_IDX - 1
+const HOOK_ALONG = -0.46
+const HOOK_SPREAD = 0.34
 /** Under the rider's boots and trailing cloak: [forward, sideways] metres from the seat */
 const SEAT_FOOTPRINT = [
   [0, 0], [0, 0.22], [0, -0.22], [0.3, 0.14], [0.3, -0.14], [0.55, 0], [-0.3, 0.14], [-0.3, -0.14], [-0.55, 0],
@@ -1676,6 +1685,13 @@ export function createSandWorm(low = false): SandWorm {
     canMount = false
     gripDistance = Infinity
     if (phase === 'stunned') {
+      // It surfaces through the sand its own craters threw up. The grips work once the back
+      // from the head to the seat is out, or a rider would be dragged through the last of it.
+      let backClear = true
+      for (let i = 1; i <= MOUNT_SEGMENT_IDX && surfacedFor < BACK_CLEAR_TIMEOUT; i++) {
+        const p = segments[i].position
+        if (p.y + segmentRadii[i] < sampleDuneHeight(p.x, p.z, dynamicState) + 1) backClear = false
+      }
       for (let i = MOUNT_SEGMENT_MIN; i <= MOUNT_SEGMENT_MAX; i++) {
         const seg = segments[i]
         if (!seg.visible) continue
@@ -1688,7 +1704,7 @@ export function createSandWorm(low = false): SandWorm {
           telemetry.gripPos.y += segmentRadii[i]
         }
         const top = seg.position.y + segmentRadii[i]
-        if (horiz < segmentRadii[i] + WORM_TUNING.mountReach && playerPos.y > top - 10 && playerPos.y < top + 6) {
+        if (backClear && horiz < segmentRadii[i] + WORM_TUNING.mountReach && playerPos.y > top - 10 && playerPos.y < top + 6) {
           canMount = true
         }
       }
@@ -1746,6 +1762,7 @@ export function createSandWorm(low = false): SandWorm {
   // -----------------------------------------------------------------
   return {
     group,
+    texturesReady: skin.ready,
     sandGroup: wormSand.group,
     telemetry,
 
@@ -1784,10 +1801,17 @@ export function createSandWorm(low = false): SandWorm {
       out.position.set(x, y, z)
       out.velocity.copy(out.forward).multiplyScalar(subSpeed)
       out.turn = phase === 'ridden' ? smoothSteer : 0
-      // Lines hook over the crest two rings ahead
-      const ap = segments[i - 2].matrix.elements
-      const ar = segmentRadii[i - 2] * 1.15
-      out.anchor.set(ap[12] + ap[8] * along + ap[4] * ar, ap[13] + ap[9] * along + ap[5] * ar, ap[14] + ap[10] * along + ap[6] * ar)
+      // One line hooks in on each side of the back, on the ring ahead: near enough that no
+      // ridge stands in the lines' way. The spot is fixed to that ring's armour, so the hooks
+      // stay planted as the worm bends.
+      const ring = segments[HOOK_SEGMENT_IDX].matrix
+      const ringRadius = segmentRadii[HOOK_SEGMENT_IDX]
+      const roll = ringRolls ? ringRoll(HOOK_SEGMENT_IDX) : 0
+      for (const [k, side] of [-1, 1].entries()) {
+        const angle = Math.PI / 2 - side * HOOK_SPREAD
+        const r = ringProfile.radiusAt(angle - roll, HOOK_ALONG) * ringRadius
+        out.anchors[k].set(Math.cos(angle) * r, Math.sin(angle) * r, HOOK_ALONG * SEGMENT_SPACING).applyMatrix4(ring)
+      }
       out.backAt = backAt
       let slope = -1
       for (let k = i + 1; k <= i + 6; k++) {
