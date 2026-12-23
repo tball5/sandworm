@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { createCanopy } from './canopy'
 import { CHUTE_TUNING as C, MOVE_TUNING as M, WIND_DIR } from '../world/constants'
 import { sampleDuneHeight } from '../world/duneMath'
 import type { Ground } from '../world/outposts'
@@ -417,32 +418,45 @@ export function createPlayerCharacter(): PlayerCharacter {
     r.castShadow = true
     group.add(r)
   }
+  // The hooks they end in: a shank and a curved point that bites into the armour
+  const hookMat = new THREE.MeshStandardMaterial({ color: '#8d7a66', roughness: 0.42, metalness: 0.85 })
+  const shankGeo = new THREE.CylinderGeometry(0.035, 0.045, 0.42, 7)
+  shankGeo.translate(0, -0.21, 0)
+  const clawGeo = new THREE.TorusGeometry(0.17, 0.04, 7, 14, Math.PI * 1.15)
+  clawGeo.rotateZ(Math.PI)
+  clawGeo.translate(-0.17, 0, 0)
+  const hooks = [0, 1].map(() => {
+    const hook = new THREE.Group()
+    for (const geo of [shankGeo, clawGeo]) {
+      const part = new THREE.Mesh(geo, hookMat)
+      part.castShadow = true
+      hook.add(part)
+    }
+    hook.visible = false
+    group.add(hook)
+    return hook
+  })
+  /** Show or hide the ride lines and their hooks together */
+  const showLines = (visible: boolean) => {
+    for (const o of [...ropes, ...hooks]) o.visible = visible
+  }
 
-  // A small round canopy: a shallow dome, wider than it is deep
-  const CANOPY_R = 2.2
-  const CANOPY_THETA = 0.95
-  const CANOPY_RIM = CANOPY_R * Math.sin(CANOPY_THETA)
-  const CANOPY_SX = 1.0
-  const CANOPY_SY = 0.8
-  const CANOPY_SZ = 0.62
-  const CANOPY_HEIGHT = 4.3
-  const canopyGeo = new THREE.SphereGeometry(CANOPY_R, 22, 7, 0, Math.PI * 2, 0, CANOPY_THETA)
-  canopyGeo.translate(0, -CANOPY_R * Math.cos(CANOPY_THETA), 0)
+  // Rectangular ram-air wing (canopy.ts)
+  const CANOPY_HEIGHT = 4.5
+  const wing = createCanopy()
   const canopyMat = new THREE.MeshStandardMaterial({
-    color: '#c98a58',
+    vertexColors: true,
     roughness: 0.92,
     side: THREE.DoubleSide,
   })
-  const canopy = new THREE.Mesh(canopyGeo, canopyMat)
+  const canopy = new THREE.Mesh(wing.geometry, canopyMat)
   canopy.castShadow = true
-  const ribMat = new THREE.LineBasicMaterial({ color: '#6e4126', transparent: true, opacity: 0.5 })
-  const ribGeo = new THREE.WireframeGeometry(canopyGeo)
-  canopy.add(new THREE.LineSegments(ribGeo, ribMat))
+  const seamMat = new THREE.LineBasicMaterial({ color: '#6e4126', transparent: true, opacity: 0.6 })
+  canopy.add(new THREE.LineSegments(wing.seams, seamMat))
   canopy.visible = false
   group.add(canopy)
-  // Suspension lines: four from each hand to that side of the rim
-  const LINE_PHI = [-0.95, -0.32, 0.32, 0.95]
-  const chuteLinePos = new Float32Array(LINE_PHI.length * 2 * 2 * 3)
+  // Suspension lines, from each hand to that side of the wing
+  const chuteLinePos = new Float32Array((wing.lineEnds[0].length + wing.lineEnds[1].length) * 2 * 3)
   const chuteLineGeo = new THREE.BufferGeometry()
   chuteLineGeo.setAttribute('position', new THREE.BufferAttribute(chuteLinePos, 3))
   const chuteLineMat = new THREE.LineBasicMaterial({ color: '#2e241c' })
@@ -459,7 +473,7 @@ export function createPlayerCharacter(): PlayerCharacter {
   let glideBank = 0
   let rideLean = 0
   const _hand = new THREE.Vector3()
-  const _anchorLocal = new THREE.Vector3()
+  const _lineEnd = new THREE.Vector3()
   const _ropeDir = new THREE.Vector3()
   const _yUp = new THREE.Vector3(0, 1, 0)
 
@@ -487,26 +501,23 @@ export function createPlayerCharacter(): PlayerCharacter {
     // Overshoot a little as it snaps open
     const u = chuteOpen
     const o = isGliding ? 1 + 2.2 * Math.pow(u - 1, 3) + 1.2 * Math.pow(u - 1, 2) : u
-    const sx = CANOPY_SX * Math.max(0.06, o)
-    const sz = CANOPY_SZ * Math.max(0.06, o)
-    canopy.position.set(0, THREE.MathUtils.lerp(1.7, CANOPY_HEIGHT, Math.min(1, o)), -0.15)
-    canopy.scale.set(sx, CANOPY_SY * (0.3 + 0.7 * Math.min(1.1, o)), sz)
-    canopy.rotation.z = Math.sin(time * 1.3) * 0.03
+    // Unrolls from the middle out to the tips
+    canopy.position.set(0, THREE.MathUtils.lerp(1.7, CANOPY_HEIGHT, Math.min(1, o)), 0.05)
+    canopy.scale.set(Math.max(0.06, o), 0.3 + 0.7 * Math.min(1.1, o), Math.max(0.12, Math.min(1.05, 0.3 + 0.75 * o)))
+    canopy.rotation.set(0.08, 0, Math.sin(time * 1.3) * 0.03)
+    canopy.updateMatrix()
     group.updateMatrixWorld(true)
     let k = 0
-    for (const [hand, side] of [
-      [rightArm.hand, 0],
-      [leftArm.hand, Math.PI],
+    for (const [arm, ends] of [
+      [leftArm, wing.lineEnds[0]],
+      [rightArm, wing.lineEnds[1]],
     ] as const) {
-      handLocal(hand, _hand)
-      for (const phi of LINE_PHI) {
-        const a = phi + side
-        chuteLinePos[k++] = _hand.x
-        chuteLinePos[k++] = _hand.y
-        chuteLinePos[k++] = _hand.z
-        chuteLinePos[k++] = canopy.position.x + Math.cos(a) * CANOPY_RIM * sx
-        chuteLinePos[k++] = canopy.position.y
-        chuteLinePos[k++] = canopy.position.z + Math.sin(a) * CANOPY_RIM * sz
+      handLocal(arm.hand, _hand)
+      for (const end of ends) {
+        _lineEnd.copy(end).applyMatrix4(canopy.matrix)
+        _hand.toArray(chuteLinePos, k)
+        _lineEnd.toArray(chuteLinePos, k + 3)
+        k += 6
       }
     }
     chuteLineGeo.attributes.position.needsUpdate = true
@@ -690,16 +701,22 @@ export function createPlayerCharacter(): PlayerCharacter {
     // Arms reach forward along the lines, straightening as the lean takes the weight
     leftArm.shoulder.rotation.x = -1.1 - k * 0.3
     rightArm.shoulder.rotation.x = -1.1 - k * 0.3
-    leftArm.shoulder.rotation.z = 0.25
-    rightArm.shoulder.rotation.z = -0.25
+    leftArm.shoulder.rotation.z = -0.32
+    rightArm.shoulder.rotation.z = 0.32
     leftArm.elbow.rotation.x = -0.5 + k * 0.4
     rightArm.elbow.rotation.x = -0.5 + k * 0.4
 
     group.updateMatrixWorld(true)
-    _anchorLocal.copy(mount.anchor)
-    group.worldToLocal(_anchorLocal)
-    placeRope(ropes[0], handLocal(leftArm.hand, _hand), _anchorLocal)
-    placeRope(ropes[1], handLocal(rightArm.hand, _hand), _anchorLocal)
+    showLines(true)
+    for (const [i, arm] of [leftArm, rightArm].entries()) {
+      // Each line runs out to its own side of the worm's back
+      group.worldToLocal(_lineEnd.copy(mount.anchors[i]))
+      placeRope(ropes[i], handLocal(arm.hand, _hand), _lineEnd)
+      hooks[i].position.copy(_lineEnd)
+      hooks[i].quaternion.copy(ropes[i].quaternion)
+      // The point turns down into the armour
+      hooks[i].rotateY(Math.atan2(_ropeDir.x, _ropeDir.z) + Math.PI / 2)
+    }
 
     // Cloak streams straight back in the headwind
     updateCloth(cloakMesh.geometry, cloakBasePos, sway * 2, -0.9, time * 1.6, 0.16, 1.0, 0)
@@ -853,7 +870,7 @@ export function createPlayerCharacter(): PlayerCharacter {
     group.position.copy(position)
     group.rotation.y = facingYaw
     group.rotation.z = glideBank * 0.3
-    for (const r of ropes) r.visible = false
+    showLines(false)
 
     // Hanging from the risers, legs dangling; flaring pulls the hands down
     const swing = Math.sin(time * 1.7) * 0.08
@@ -980,7 +997,7 @@ export function createPlayerCharacter(): PlayerCharacter {
         isRiding = false
         isGrounded = false
         rideLean = 0
-        for (const r of ropes) r.visible = false
+        showLines(false)
       }
       if (isGliding) {
         updateGlide(clampedDt, time, input, ground, particles, onFootstep)
@@ -1436,8 +1453,9 @@ export function createPlayerCharacter(): PlayerCharacter {
       brassMat.dispose()
       ropeMat.dispose()
       canopyMat.dispose()
-      ribMat.dispose()
-      ribGeo.dispose()
+      seamMat.dispose()
+      wing.seams.dispose()
+      hookMat.dispose()
       chuteLineMat.dispose()
       chuteLineGeo.dispose()
       visorMat.dispose()

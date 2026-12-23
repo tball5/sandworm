@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { SUN_DIR, WIND_DIR } from './constants'
+import { DUST_NOISE_SCALE, dustNoiseTexture } from './dustNoise'
 import { DISPLAY_COLOR_GLSL } from './displayColor'
 
 export interface SandParticlePool {
@@ -179,6 +180,7 @@ export function createSandParticlePool(low = false): SandParticlePool {
   dustGeo.setAttribute('aSeed', dSeedAttr)
 
   const dustUniforms = {
+    uNoise: { value: dustNoiseTexture() },
     uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
     uSunDir: { value: SUN_DIR.clone() },
     // Big soft sprites are the costly part of a breach, so their size on screen is capped
@@ -225,22 +227,7 @@ export function createSandParticlePool(low = false): SandParticlePool {
       varying vec3 vSun;
       varying float vThrough;
 
-      float hash21(vec2 p) {
-        p = fract(p * vec2(127.1, 311.7));
-        p += dot(p, p + 34.5);
-        return fract(p.x * p.y);
-      }
-
-      float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
-          f.y
-        );
-      }
+      uniform sampler2D uNoise;
 
       void main() {
         vec2 c = gl_PointCoord - 0.5;
@@ -250,7 +237,8 @@ export function createSandParticlePool(low = false): SandParticlePool {
         float ang = vSeed * 0.5;
         mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
         vec2 ruv = rot * c * 3.8 + vec2(vSeed, vSeed * 0.7);
-        float n = noise(ruv) * 0.55 + noise(ruv * 2.1) * 0.29 + noise(ruv * 4.7) * 0.16;
+        vec3 cloud = texture2D(uNoise, ruv * ${DUST_NOISE_SCALE}).rgb;
+        float n = cloud.r;
         float radial = pow(1.0 - r2 * 4.0, 1.4);
         // Ragged, billowing outline; thin puffs fray first
         float body = radial * 1.25 + n * 0.75 - 0.62;
@@ -258,7 +246,7 @@ export function createSandParticlePool(low = false): SandParticlePool {
         if (alpha < 0.004) discard;
 
         // Lit like a lumpy ball by the low sun, warm shadow on the far side
-        vec2 lump = vec2(noise(ruv + vec2(0.35, 0.0)), noise(ruv + vec2(0.0, 0.35))) - noise(ruv);
+        vec2 lump = cloud.gb * 2.0 - 1.0;
         lump = vec2(dot(lump, rot[0]), dot(lump, rot[1]));
         vec3 bulge = vec3(c.x * 2.0, -c.y * 2.0, 0.0) - vec3(lump.x, -lump.y, 0.0) * 1.1;
         bulge.z = sqrt(max(0.0, 1.0 - min(dot(bulge.xy, bulge.xy), 1.0)));

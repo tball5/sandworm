@@ -127,6 +127,7 @@ come from `textures.py`), then compresses the files with
 | `src/entities/wormSand.ts` | Sand curtains off the body and the splash at eruption and slam |
 | `src/entities/sandPump.ts` | The thumper |
 | `src/player/character.ts` | Explorer movement, animation and riding pose |
+| `src/player/canopy.ts` | Rectangular parachute wing |
 | `src/player/thirdPersonCamera.ts` | Orbit / riding camera, shake, terrain collision |
 | `src/world/duneMath.ts` | Height field shared by CPU code and terrain shaders |
 | `src/world/outposts.ts` | Rock outpost placement, visuals, and the dunes + rock ground query |
@@ -137,5 +138,6 @@ come from `textures.py`), then compresses the files with
 | `src/world/postEffects.ts` | Contact shading and sun glow (computers only) |
 | `src/world/environmentMap.ts` | Desert sky/sun environment map that lights the PBR models |
 | `tools/blender/` | Blender scripts that build the worm and rider models |
+| `src/world/warmUp.ts` | Builds every shader during the title screen, so the breach doesn't stutter |
 | `src/world/constants.ts` | World colors and gameplay tuning (`WORM_TUNING`, `RIDE_TUNING`) |
 | `src/components/Hud.tsx` | React HUD |
